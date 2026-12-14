@@ -117,7 +117,7 @@ architecture struct of MicrocomputerZ80CPM is
         signal red                      : std_logic_vector(3 downto 0);
         signal green                    : std_logic_vector(3 downto 0);
         signal blue                     : std_logic_vector(3 downto 0);
-        signal pwm_cnt     : unsigned(3 downto 0) := (others => '0');
+        signal pwm_cnt     : unsigned(7 downto 0) := (others => '0');
         signal ch_enable   : std_logic_vector(0 to 11) := (others => '0'); -- Maps to $90..$9B
         signal pwm_on      : std_logic;
 
@@ -277,7 +277,7 @@ port map(
             end if;
         end process pwm_cnt_proc;
 
-        pwm_on <= '1' when (pwm_cnt < 2) else '0';
+        pwm_on <= '1' when (pwm_cnt < 32) else '0';
 
         -- I/O write decoder for $90..$9B (channel enable)
         io_pwm_proc : process(clk, reset_n_internal)

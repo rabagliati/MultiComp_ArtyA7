@@ -116,7 +116,7 @@ port (
 	dataOut : out std_logic_vector(7 downto 0);
 	regAddr : in std_logic_vector(2 downto 0);
 	clk : in std_logic;
-	driveLED : out std_logic := '1'
+	driveLED : out std_logic := '0'
 );
 
 end sd_controller;
@@ -556,13 +556,13 @@ begin
 	begin
 		if block_busy='1' or init_busy = '1' then
 			led_on_count <= 200; -- ensure on for at least 200ms (assuming 1MHz clk)
-			driveLED <= '0';
+			driveLED <= '1';
 		elsif (rising_edge(clk)) then
 			if led_on_count>0 then
 				led_on_count <= led_on_count-1;
-				driveLED <= '0';
-			else
 				driveLED <= '1';
+			else
+				driveLED <= '0';
 			end if;
 		end if;
 	end process;

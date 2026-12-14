@@ -1,4 +1,4 @@
-    .ORG     8000H           ; Run from RAM above low/middle RAM, below high CP/M
+    .ORG     1F00H
 
 ; --- Verify these port addresses & values in your top-level HDL ---
 SDDATA      EQU 88H             ; Read/write data byte
@@ -45,11 +45,18 @@ BLK_LOOP:
 NEXT_BLK:
         DJNZ    BLK_LOOP
 
-        ; Switch off ROM at 0000H..1FFFH before jumping to CBIOS
-        LD      A, ROM_OFF
-        OUT     (ROM_CTL), A
-
-        JP      CBIOS_BOOT
+; 50    8021 D3 38                OUT     (ROM_CTL), A
+; 51    8023
+; 52    8023 C3 00 E6             JP      CBIOS_BOOT
+        LD      SP, RAM_DEST
+        LD      DE, 0E9EBH       ; EX DE,HL[EB]  JP (HL)[E9]
+        PUSH    DE
+        LD      DE, 38D3H       ; OUT     (ROM_CTL), A
+        PUSH    DE
+        LD      DE, CBIOS_BOOT  ; for last jump
+        LD      HL, 0
+        ADD     HL, SP
+        JP      (HL)
 
 ; ---------------------------------------------------------------------------
 ; Reads one 512-byte block from LBA (C:D:E) into memory starting at HL.
