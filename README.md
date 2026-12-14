@@ -10,6 +10,8 @@ I used the Small Computer Monitor - RC2014 - SCM as the monitor.
 To boot to CP/M, there is a small file CPM-sd-image/cpmboot.hex
 you can paste in to the monitor to switch to CP/M.
 
+The vivado project file is at Searle/Searle.xpr
+
 ## Using the Serial Terminal/Console
 
 It uses the power / serial port on the Arty A7
