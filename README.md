@@ -1,60 +1,14 @@
 MiSTer MultiComp
 ================
 
-Port of Grant Searle's MultiComp to the MiSTer.
+Port of Grant Searle's MultiComp to Digilent Arty A7-35 by Andy Rabagliati,
+via the MiSTer port by Cyril Venditti and Fred VanEijk.
 
-Ported by Cyril Venditti and Fred VanEijk.
+This port concentrates on the Z80, and CP/M, though many other ROMs are suitable.
 
-Updated by S0urceror to use MiSTer image files, use all 4 machine types and have the MiSTer
-UART connected to serial interface 2 of the core. The latter allows to use the core remotely.
+## Using the Serial Terminal/Console
 
-## Using the MiSTer Serial Terminal/Console
-
-### Connection Methods
-
-1. USB: Connect the console port from the MiSTer FPGA to your computer using a USB cable.  
-
-2. Network: Use SSH to connect to the MiSTer FPGA if you have a Wireless or Ethernet connection.
-
-3. USB/Serial cable: For more information see the Serial Port section of the Altair8800_MiSTer repository:  <https://github.com/MiSTer-devel/Altair8800_MiSTer>
-
-### Setting Up the Connection
-
-#### For UART/Serial with PuTTY
-
-- Connect at 115200 baud, 8 bits, no parity to the COM port.
-
-#### USB to serial cable connection
-
-##### User Port - extra USB 3.1A style connector on MiSTer
-
-| USB  |  P7 |  Name  | PIN  |   Mister | emu wire |
-|---|---|---|---|---|---|
-|1  |  +5V |   +5V|
-|2  |  2  |  TX   | SDA  |  AH9   | USER_IO[1] |
-|3  |  1    |RX   | SCL   | AG11   | USER_IO[0] |
-|4  |  GND   | GND|
-|5  |  8   | DSR  |  IO10  |  AF15  |  USER_IO[5]|
-|6  |  7   | DTR  |  IO11  | AG16   | USER_IO[4]|
-|7  |  6   | CTS  |  IO12  |  AH11  |  USER_IO[3]|
-|8  |  5   | RTS  |  IO13  |  AH12  |  USER_IO[2]|
-|9  |  10  |  IO6 |   IO8  |  AF17  |  USER_IO[6]|
-|10 |   Shield |   Shield |
-
-##### FT232 USB to serial cable
-
-|wire |name | mister usb IO port|
-|---|---|---|
-| Red|5V|N/C|
-| Black|GND|GND|
-| White|RXD|2|
-| Green|TXD|3|
-| Yellow|RTS|7|
-| Blue|CTS|8|
-
-#### For SSH with PuTTY
-
-- Connect to the ip address of your MiSTer fpga.
+It uses the power / serial port on the Arty A7
 
 #### Linux command line to establish the connection to the core
 
@@ -89,14 +43,9 @@ UART connected to serial interface 2 of the core. The latter allows to use the c
 
 ### Additional Information
 
-For more details on console connection, refer to the official MiSTer documentation:
-[MiSTer Console Connection Guide](https://MiSTer-devel.github.io/MkDocs_MiSTer/advanced/console/)
-
-## The MiSTer OSD allows the access to five machines
-
 ### Z80 CP/M
 
-You can now use both an external SDCard in the secondary slot and/or select the image file within MiSTer. Whatever you like.
+Uses an external SDCard
 
 ### Formatting the SD Card and Installing CP/M
 

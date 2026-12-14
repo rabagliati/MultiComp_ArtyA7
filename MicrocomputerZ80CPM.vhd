@@ -3,7 +3,7 @@
 -- acknowledgement.
 -- Please ask permission from Grant Searle before republishing elsewhere.
 -- If you use this file or any part of it, please add an acknowledgement to myself and
--- a link back to my main web site http://searle.hostei.com/grant/    
+-- a link back to my main web site http://searle.hostei.com/grant/
 -- and to the "multicomp" page at http://searle.hostei.com/grant/Multicomp/index.html
 --
 -- Please check on the above web pages to see if there are any updates before using this file.
@@ -15,58 +15,46 @@
 
 library ieee;
 use ieee.std_logic_1164.all;
-use  IEEE.STD_LOGIC_ARITH.all;
-use  IEEE.STD_LOGIC_UNSIGNED.all;
+use ieee.numeric_std.all;
 
 entity MicrocomputerZ80CPM is
-	port(
-		N_RESET	   		: in std_logic;
-		clk				: in std_logic;
-		baud_increment	: in std_logic_vector(15 downto 0);
+    generic (
+                -- 50MHz master input clock:
+                -- Baud Increment
+                -- 115200 2416
+                -- 38400 805
+                -- 19200 403
+                -- 9600 201
+                -- 4800 101
+                -- 2400 50
+                baud_increment : integer := 2416
+            );
 
-		sramData		: inout std_logic_vector(7 downto 0);
-		sramAddress		: out std_logic_vector(15 downto 0);
-		n_sRamWE		: out std_logic;
-		n_sRamCS		: out std_logic;
-		n_sRamOE		: out std_logic;
-		n_sRamLB		: out std_logic;
-		n_sRamUB		: out std_logic;
-		
-		rxd1			: in std_logic;
-		txd1			: out std_logic;
-		rts1			: out std_logic;
-		cts1			: in std_logic;  -- Added CTS input
+    port(
+            CLK100MHZ		: in std_logic;
 
-		rxd2			: in std_logic;
-		txd2			: out std_logic;
-		rts2			: out std_logic;
-		
-		videoSync		: out std_logic;
-		video			: out std_logic;
+            uart_rx			: in std_logic;
+            uart_tx			: out std_logic;
 
-		R       		: out std_logic_vector(1 downto 0);
-		G       		: out std_logic_vector(1 downto 0);
-		B       		: out std_logic_vector(1 downto 0);
-		HS		  		: out std_logic;
-		VS 				: out std_logic;
-		hBlank			: out std_logic;
-		vBlank			: out std_logic;
-		cepix  			: out std_logic;
+            sdCS			: out std_logic;
+            sdMOSI			: out std_logic;
+            sdMISO			: in std_logic;
+            sdSCLK			: out std_logic;
 
-		ps2Clk			: in std_logic;
-		ps2Data			: in std_logic;
+	    sw				: in std_logic_vector(3 downto 0);
+	    btn				: in std_logic_vector(3 downto 0);
+	    led				: out std_logic_vector(3 downto 0);
 
-		sdCS			: out std_logic;
-		sdMOSI			: out std_logic;
-		sdMISO			: in std_logic;
-		sdSCLK			: out std_logic;
-		driveLED		: out std_logic :='1';
+	    rgb0			: out std_logic_vector(2 downto 0);
+	    rgb1			: out std_logic_vector(2 downto 0);
+	    rgb2			: out std_logic_vector(2 downto 0);
+	    rgb3			: out std_logic_vector(2 downto 0);
+            ck_scl                      : out std_logic;
 
-		usbCS			: out std_logic;
-		usbMOSI			: out std_logic;
-		usbMISO			: in std_logic;
-		usbSCLK			: out std_logic
-		);
+	    address			: out std_logic_vector(15 downto 0);
+	    data			: out std_logic_vector(7 downto 0);
+            N_RESET	   		: in std_logic
+        );
 end MicrocomputerZ80CPM;
 
 architecture struct of MicrocomputerZ80CPM is
@@ -85,7 +73,6 @@ architecture struct of MicrocomputerZ80CPM is
 	signal internalRam2DataOut		: std_logic_vector(7 downto 0);
 	signal interface1DataOut		: std_logic_vector(7 downto 0);
 	signal interface2DataOut		: std_logic_vector(7 downto 0);
-	signal ch376sDataOut			: std_logic_vector(7 downto 0);
 	signal sdCardDataOut			: std_logic_vector(7 downto 0);
 
 	signal n_memWR					: std_logic :='1';
@@ -103,45 +90,62 @@ architecture struct of MicrocomputerZ80CPM is
 	signal n_externalRamCS			: std_logic :='1';
 	signal n_internalRam1CS			: std_logic :='1';
 	signal n_internalRam2CS			: std_logic :='1';
+	signal n_switchesCS			: std_logic :='1';
 	signal n_basRomCS				: std_logic :='1';
 	signal n_interface1CS			: std_logic :='1';
 	signal n_interface2CS			: std_logic :='1';
-	signal n_ch376sCS				: std_logic :='1';
 	signal n_sdCardCS				: std_logic :='1';
 
     signal serialClkCount           : unsigned(15 downto 0);
-	signal cpuClkCount				: std_logic_vector(5 downto 0); 
-	signal sdClkCount				: std_logic_vector(5 downto 0); 	
+	signal cpuClkCount				: unsigned(5 downto 0);
+	signal sdClkCount				: unsigned(5 downto 0); 	
 	signal cpuClock					: std_logic;
 	signal serialClock				: std_logic;
 	signal sdClock					: std_logic;
 
+	signal ram1_wren                : std_logic; -- added andyr
+        signal io1_nwr                  : std_logic;
+        signal io1_nrd                  : std_logic;
+        signal sd1_nwr                  : std_logic;
+        signal sd1_nrd                  : std_logic;
+        signal uart_tx_s                : std_logic;
+
 	--CPM
 	signal n_RomActive 				: std_logic := '0';
 
-	component ch376s_module is
-		port (
-			-- interface
-			clk : 	in std_logic;
-			rd : 	in std_logic;
-			wr : 	in std_logic;
-			reset : in std_logic;
-			a0 : 	in std_logic;
-			
-			-- SPI wires
-			sck : 	out std_logic;
-			sdcs : 	out std_logic;
-			sdo : 	out std_logic; -- reg
-			sdi : 	in std_logic;
-			
-			-- data
-			din : 	in std_logic_vector (7 downto 0);
-			dout : 	out std_logic_vector (7 downto 0) -- reg
-		);
-	end component;
-	
-	
+        -- LEDs
+        signal red                      : std_logic_vector(3 downto 0);
+        signal green                    : std_logic_vector(3 downto 0);
+        signal blue                     : std_logic_vector(3 downto 0);
+        signal pwm_cnt     : unsigned(3 downto 0) := (others => '0');
+        signal ch_enable   : std_logic_vector(0 to 11) := (others => '0'); -- Maps to $90..$9B
+        signal pwm_on      : std_logic;
+
+        signal switchesDataOut : std_logic_vector(7 downto 0);
+
+	signal clk         : std_logic;
+	signal reset       : std_logic;
+
+
 begin
+    process(CLK100MHZ) begin
+        if rising_edge(CLK100MHZ) then
+            clk <= not clk;
+        end if;
+    end process;
+
+    address <= cpuAddress(15 downto 0);
+    reset <= not N_RESET;
+    data(0) <= not n_interface1CS;
+    data(1) <= not n_sdCardCS;
+    data(2) <= not n_ioWR;
+    data(3) <= not n_ioRD;
+    led(0) <= not n_interface1CS;
+    led(1) <= not n_sdCardCS;
+    -- led(2) <= not n_ioWR;
+    -- led(3) <= not n_ioRD;
+    -- data(4) <= CLK100MHZ;
+
 	--CPM
 	-- Disable ROM if out 38. Re-enable when (asynchronous) reset pressed
 	process (n_ioWR, N_RESET) begin
@@ -204,13 +208,15 @@ port map(
 -- ____________________________________________________________________________________
 -- RAM GOES HERE
 
+ram1_wren <= not(n_memWR or n_internalRam1CS); -- added andyr
+
 ram1: entity work.InternalRam64K
 port map
 (
 	address => cpuAddress(15 downto 0),
 	clock => clk,
 	data => cpuDataOut,
-	wren => not(n_memWR or n_internalRam1CS),
+	wren => ram1_wren,
 	q => internalRam1DataOut
 );
 
@@ -218,55 +224,31 @@ port map
 -- INPUT/OUTPUT DEVICES GO HERE	
 
 
-io1 : entity work.SBCTextDisplayRGB
-port map (
-	n_reset => N_RESET,
+io1_nwr <= n_interface1CS or n_ioWR;
+io1_nrd <= n_interface1CS or n_ioRD;
+
+ck_scl <= uart_tx_s;
+uart_tx <= uart_tx_s;
+
+io1 : entity work.bufferedUART
+port map(
 	clk => clk,
-
-	-- RGB video signals
-	hSync => HS,
-	vSync => VS,
-   	videoR0 => R(1),
-   	videoR1 => R(0),
-   	videoG0 => G(1),
-   	videoG1 => G(0),
-   	videoB0 => B(1),
-   	videoB1 => B(0),
-	hBlank => hBlank,
-	vBlank => vBlank,
-	cepix => cepix,
-
-	-- Monochrome video signals (when using TV timings only)
-	sync => videoSync,
-	video => video,
-
-	n_wr => n_interface1CS or n_ioWR,
-	n_rd => n_interface1CS or n_ioRD,
+	n_wr => io1_nwr,
+	n_rd => io1_nrd,
 	n_int => n_int1,
 	regSel => cpuAddress(0),
 	dataIn => cpuDataOut,
 	dataOut => interface1DataOut,
-	ps2Clk => ps2Clk,
-	ps2Data => ps2Data
-);
-
-io2 : entity work.bufferedUART
-port map(
-	clk => clk,
-	n_wr => n_interface2CS or n_ioWR,
-	n_rd => n_interface2CS or n_ioRD,
-	n_int => n_int2,
-	regSel => cpuAddress(0),
-	dataIn => cpuDataOut,
-	dataOut => interface2DataOut,
 	rxClock => serialClock,
 	txClock => serialClock,
-	rxd => rxd1,
-	txd => txd1,
-	n_cts => cts1,  -- Connect CTS signal
-	n_dcd => '0',
-	n_rts => rts1
+	rxd => uart_rx,
+	txd => uart_tx_s,
+	n_cts => '0',  -- Connect CTS signal
+	n_dcd => '0'
 );
+
+    sd1_nwr <= n_sdCardCS or n_ioWR;
+    sd1_nrd <= n_sdCardCS or n_ioRD;
 
     sd1 : entity work.sd_controller
     port map(
@@ -274,33 +256,62 @@ port map(
         sdMOSI => sdMOSI,
         sdMISO => sdMISO,
         sdSCLK => sdSCLK,
-        n_wr => n_sdCardCS or n_ioWR,
-        n_rd => n_sdCardCS or n_ioRD,
-        n_reset => N_RESET,
+        n_wr => sd1_nwr,
+        n_rd => sd1_nrd,
+        n_reset => reset_n_internal,
         dataIn => cpuDataOut,
         dataOut => sdCardDataOut,
         regAddr => cpuAddress(2 downto 0),
-        driveLED => driveLED,
+        driveLED => led(3),
         clk => clk
     );
 
-usb : ch376s_module
-port map (
-	sdcs	=> 	usbCS,
-	sdo 	=> 	usbMOSI,
-	sdi 	=> 	usbMISO,
-	sck 	=> 	usbSCLK,
+        -- RGB LEDs
+        -- Free-running 8-bit PWM counter (at ~1 kHz with a 250 kHz tick or ~390 Hz at 100 MHz / 256)
+        pwm_cnt_proc : process(clk, reset_n_internal)
+        begin
+            if reset_n_internal = '0' then
+                pwm_cnt <= (others => '0');
+            elsif rising_edge(clk) then
+                pwm_cnt <= pwm_cnt + 1;
+            end if;
+        end process pwm_cnt_proc;
 
-	wr 		=> 	not (n_ch376sCS or n_ioWR),
-	rd 		=> 	not (n_ch376sCS or n_ioRD),
+        pwm_on <= '1' when (pwm_cnt < 2) else '0';
 
-	dout 	=> 	ch376sDataOut,
-	din 	=> 	cpuDataOut,
-	
-	a0 		=> 	cpuAddress (0),
-	reset 	=> 	not (N_RESET),
-	clk 	=> 	sdClock -- twice the spi clk
-);
+        -- I/O write decoder for $90..$9B (channel enable)
+        io_pwm_proc : process(clk, reset_n_internal)
+            variable idx : integer;
+        begin
+            if reset_n_internal = '0' then
+                ch_enable <= (others => '0');
+            elsif rising_edge(clk) then
+                if n_ioWR = '0' then
+                    if unsigned(cpuAddress(7 downto 0)) >= x"90" and unsigned(cpuAddress(7 downto 0)) <= x"9B" then
+                        idx := to_integer(unsigned(cpuAddress(7 downto 0)) - x"90");
+                        ch_enable(idx) <= cpuDataOut(0);
+                    end if;
+                end if;
+            end if;
+        end process io_pwm_proc;
+
+        -- Drive LED channels with PWM modulation
+        -- Index map: 0..3 = LED0..3 Red ($90..$93), 4..7 = Green ($94..$97), 8..11 = Blue ($98..$9B)
+        rgb0(0) <= pwm_on when ch_enable(0) = '1' else '0';
+        rgb1(0) <= pwm_on when ch_enable(1) = '1' else '0';
+        rgb2(0) <= pwm_on when ch_enable(2) = '1' else '0';
+        rgb3(0) <= pwm_on when ch_enable(3) = '1' else '0';
+        rgb0(1) <= pwm_on when ch_enable(4) = '1' else '0';
+        rgb1(1) <= pwm_on when ch_enable(5) = '1' else '0';
+        rgb2(1) <= pwm_on when ch_enable(6) = '1' else '0';
+        rgb3(1) <= pwm_on when ch_enable(7) = '1' else '0';
+        rgb0(2) <= pwm_on when ch_enable(8) = '1' else '0';
+        rgb1(2) <= pwm_on when ch_enable(9) = '1' else '0';
+        rgb2(2) <= pwm_on when ch_enable(10) = '1' else '0';
+        rgb3(2) <= pwm_on when ch_enable(11) = '1' else '0';
+
+        -- Pack switches (bits 3..0) and buttons (bits 7..4)
+        switchesDataOut <= btn & sw;
 
 
 -- ____________________________________________________________________________________
@@ -315,10 +326,12 @@ n_memRD <= n_RD or n_MREQ;
 -- CHIP SELECTS GO HERE
 
 n_basRomCS <= '0' when cpuAddress(15 downto 13) = "000" and n_RomActive = '0' else '1'; --8K at bottom of memory
-n_interface1CS <= '0' when cpuAddress(7 downto 1) = "1000000" and (n_ioWR='0' or n_ioRD = '0') else '1'; -- 2 Bytes $80-$81
+-- 1 byte $38 mapped to ROM disable n_basRomCS above
+n_interface1CS <= '0' when cpuAddress(7 downto 2) = "100000" and (n_ioWR='0' or n_ioRD = '0') else '1'; -- 2 Bytes $80-$81
 n_interface2CS <= '0' when cpuAddress(7 downto 1) = "1000001" and (n_ioWR='0' or n_ioRD = '0') else '1'; -- 2 Bytes $82-$83
-n_ch376sCS <= '0' when cpuAddress(7 downto 1) = "0010000" and (n_ioWR='0' or n_ioRD = '0') else '1'; -- 2 Bytes $20-$21
 n_sdCardCS <= '0' when cpuAddress(7 downto 3) = "10001" and (n_ioWR='0' or n_ioRD = '0') else '1'; -- 8 Bytes $88-$8F
+-- 12 bytes $90-$9B mapped to RGB leds above, output only
+n_switchesCS  <= '0' when cpuAddress(7 downto 0) = "10011100"  and (n_ioWR='0' or n_ioRD = '0') else '1'; -- 1 byte $9C
 n_internalRam1CS <= not n_basRomCS; -- Full Internal RAM - 64 K
 
 -- ____________________________________________________________________________________
@@ -326,12 +339,11 @@ n_internalRam1CS <= not n_basRomCS; -- Full Internal RAM - 64 K
 
     -- CPU data input mux needs to be written like this:
     cpuDataIn <= interface1DataOut when (n_interface1CS = '0') else
-                 interface2DataOut when (n_interface2CS = '0') else
-                 ch376sDataOut when (n_ch376sCS = '0') else
+                 x"FF" when (n_interface2CS = '0') else
+                 switchesDataOut when (n_switchesCS = '0') else
                  sdCardDataOut when (n_sdCardCS = '0') else
                  basRomData when (n_basRomCS = '0') else
                  internalRam1DataOut when (n_internalRam1CS = '0') else
-                 sramData when (n_externalRamCS = '0') else
                  x"FF";
 -- ____________________________________________________________________________________
 -- SYSTEM CLOCKS GO HERE
@@ -369,15 +381,7 @@ begin
 		--usbSCLK <= sdClkCount (2);
 
 		-- Serial clock DDS
-		-- 50MHz master input clock:
-		-- Baud Increment
-		-- 115200 2416
-		-- 38400 805
-		-- 19200 403
-		-- 9600 201
-		-- 4800 101
-		-- 2400 50
-		serialClkCount <= serialClkCount + unsigned(baud_increment);
+		serialClkCount <= serialClkCount + baud_increment;
 	end if;
 end process;
 
