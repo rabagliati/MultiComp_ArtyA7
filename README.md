@@ -6,6 +6,10 @@ via the MiSTer port by Cyril Venditti and Fred VanEijk.
 
 This port concentrates on the Z80, and CP/M, though many other ROMs are suitable.
 
+I used the Small Computer Monitor - RC2014 - SCM as the monitor.
+To boot to CP/M, there is a small file CPM-sd-image/cpmboot.hex
+you can paste in to the monitor to switch to CP/M.
+
 ## Using the Serial Terminal/Console
 
 It uses the power / serial port on the Arty A7
