@@ -114,12 +114,13 @@ architecture struct of MicrocomputerZ80CPM is
 	signal n_RomActive 				: std_logic := '0';
 
         -- LEDs
-        signal red                      : std_logic_vector(3 downto 0);
-        signal green                    : std_logic_vector(3 downto 0);
-        signal blue                     : std_logic_vector(3 downto 0);
-        signal pwm_cnt     : unsigned(7 downto 0) := (others => '0');
-        signal ch_enable   : std_logic_vector(0 to 11) := (others => '0'); -- Maps to $90..$9B
-        signal pwm_on      : std_logic;
+        type rgb_t          is array (0 to 2) of unsigned(7 downto 0);
+        type leds_4x3_t     is array (0 to 3) of rgb_t;
+        type rgb_out_t      is array (0 to 3) of std_logic_vector(2 downto 0);
+        signal rgb_leds     : leds_4x3_t;
+        signal rgb_out      : rgb_out_t;
+
+        signal pwm_cnt     : unsigned(10 downto 0) := (others => '0');
 
         signal switchesDataOut : std_logic_vector(7 downto 0);
 
@@ -267,48 +268,40 @@ port map(
     );
 
         -- RGB LEDs
-        -- Free-running 8-bit PWM counter (at ~1 kHz with a 250 kHz tick or ~390 Hz at 100 MHz / 256)
-        pwm_cnt_proc : process(clk, reset_n_internal)
+        -- Free-running 11-bit PWM counter
+        pwm_cnt_proc : process(clk)
         begin
-            if reset_n_internal = '0' then
-                pwm_cnt <= (others => '0');
-            elsif rising_edge(clk) then
+            if rising_edge(clk) then
                 pwm_cnt <= pwm_cnt + 1;
             end if;
         end process pwm_cnt_proc;
 
-        pwm_on <= '1' when (pwm_cnt < 32) else '0';
-
         -- I/O write decoder for $90..$9B (channel enable)
-        io_pwm_proc : process(clk, reset_n_internal)
-            variable idx : integer;
+        io_pwm_proc : process(clk)
+            variable led_num    : integer range 0 to 3;
+            variable rgb        : integer range 0 to 2;
         begin
-            if reset_n_internal = '0' then
-                ch_enable <= (others => '0');
-            elsif rising_edge(clk) then
-                if n_ioWR = '0' then
-                    if unsigned(cpuAddress(7 downto 0)) >= x"90" and unsigned(cpuAddress(7 downto 0)) <= x"9B" then
-                        idx := to_integer(unsigned(cpuAddress(7 downto 0)) - x"90");
-                        ch_enable(idx) <= cpuDataOut(0);
+            if rising_edge(clk) then
+                if n_ioWR = '0' and cpuAddress(7 downto 4) = "1001" then    -- ioAddr = "9x"
+                    led_num := to_integer(unsigned(cpuAddress(3 downto 2)));
+                    rgb     := to_integer(unsigned(cpuAddress(1 downto 0)));
+                    if rgb < 3 then
+                        rgb_leds(led_num)(rgb) <= unsigned(cpuDataOut(7 downto 0));
                     end if;
                 end if;
             end if;
         end process io_pwm_proc;
 
         -- Drive LED channels with PWM modulation
-        -- Index map: 0..3 = LED0..3 Red ($90..$93), 4..7 = Green ($94..$97), 8..11 = Blue ($98..$9B)
-        rgb0(0) <= pwm_on when ch_enable(0) = '1' else '0';
-        rgb1(0) <= pwm_on when ch_enable(1) = '1' else '0';
-        rgb2(0) <= pwm_on when ch_enable(2) = '1' else '0';
-        rgb3(0) <= pwm_on when ch_enable(3) = '1' else '0';
-        rgb0(1) <= pwm_on when ch_enable(4) = '1' else '0';
-        rgb1(1) <= pwm_on when ch_enable(5) = '1' else '0';
-        rgb2(1) <= pwm_on when ch_enable(6) = '1' else '0';
-        rgb3(1) <= pwm_on when ch_enable(7) = '1' else '0';
-        rgb0(2) <= pwm_on when ch_enable(8) = '1' else '0';
-        rgb1(2) <= pwm_on when ch_enable(9) = '1' else '0';
-        rgb2(2) <= pwm_on when ch_enable(10) = '1' else '0';
-        rgb3(2) <= pwm_on when ch_enable(11) = '1' else '0';
+        gen_all_leds : for l in 0 to 3 generate
+            gen_all_ch : for c in 0 to 2 generate
+                rgb_out(l)(c) <= '1' when rgb_leds(l)(c) > pwm_cnt else '0';
+            end generate;
+        end generate;
+        rgb0 <= rgb_out(0);
+        rgb1 <= rgb_out(1);
+        rgb2 <= rgb_out(2);
+        rgb3 <= rgb_out(3);
 
         -- Pack switches (bits 3..0) and buttons (bits 7..4)
         switchesDataOut <= btn & sw;
