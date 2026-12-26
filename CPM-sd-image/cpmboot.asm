@@ -67,8 +67,8 @@ READ_512_BLOCK:
         ; 1. Wait until previous command completes (SDSTATUS = 80H)
 WAIT_IDLE:
         IN      A, (SDSTATUS)
-        CP      80H
-        JR      NZ, WAIT_IDLE
+        BIT     7,A
+        JR      Z, WAIT_IDLE
 
         ; 2. Write SDLBA0, SDLBA1, SDLBA2
         LD      A, E
