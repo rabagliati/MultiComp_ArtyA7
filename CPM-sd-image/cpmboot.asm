@@ -11,8 +11,10 @@ SDLBA2      EQU 8CH             ; LBA bits 23:16 (write-only)
 ROM_CTL     EQU 38H             ; ROM control port
 ROM_OFF     EQU 01H             ; Value written to disable ROM (verify active state)
 
-CBIOS_BOOT  EQU 0E600H          ; Cold-boot entry point in your CBIOS jump table
-RAM_DEST    EQU 0D000H          ; Destination start address in high RAM
+KACONDEV    EQU 0040H           ; SCMonitor console device
+;CBIOS_BOOT  EQU 0E600H          ; Cold-boot entry point in your CBIOS jump table
+RAM_DEST    EQU 0C000H          ; Destination start address in high RAM
+POPANDRUN   EQU 0FFFEH          ; snippet in CBIOS code
 START_LBA0  EQU 00H             ; First 512B block of CP/M system track on slice A:
 START_LBA1  EQU 00H
 START_LBA2  EQU 00H
@@ -44,18 +46,17 @@ BLK_LOOP:
 
 NEXT_BLK:
         DJNZ    BLK_LOOP
+        JP      0
 
-; 50    8021 D3 38                OUT     (ROM_CTL), A
-; 51    8023
-; 52    8023 C3 00 E6             JP      CBIOS_BOOT
-        LD      SP, RAM_DEST
-        LD      DE, 0E9EBH       ; EX DE,HL[EB]  JP (HL)[E9]
-        PUSH    DE
-        LD      DE, 38D3H       ; OUT     (ROM_CTL), A
-        PUSH    DE
-        LD      DE, CBIOS_BOOT  ; for last jump
-        LD      HL, 0
-        ADD     HL, SP
+        LD      HL,0FFFFH
+        LD      DE,0EFFFH
+        LD      BC,03000H
+        LDDR
+
+        LD      A, (KACONDEV)   ; inverted version ends up at 0003H ?
+        AND     3               ; restrict to CON:
+        PUSH    AF
+        LD      HL,(POPANDRUN)  ; dw     popAndRun
         JP      (HL)
 
 ; ---------------------------------------------------------------------------
@@ -88,8 +89,8 @@ PAGE_LOOP:
 BYTE_LOOP:
 WAIT_BYTE:
         IN      A, (SDSTATUS)
-        CP      0E0H
-        JR      NZ, WAIT_BYTE
+        BIT     6,A
+        JR      Z, WAIT_BYTE
         IN      A, (SDDATA)
         LD      (HL), A
         INC     HL
