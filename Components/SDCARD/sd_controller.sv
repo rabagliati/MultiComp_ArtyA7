@@ -85,7 +85,6 @@
 // 3	sdCS (pin)	Chip-select framing / accidental deasserts
 // 5	rx_state_active	Confirms ST_RECEIVE_BYTE window
 // 6	rx_sample_tick (or bit_cnt==0)	Where sdMISO is sampled vs. sdSCLK edges
-// 7	sd_read_flag	Controller's byte-ready toggle
 // 8	host_read_sync2	Synchronized host-ack side of the handshake
 // 9	rx_ready (status[6])	Whether the Z80 can actually see each byte
 // 10	block_busy (status[5])	Shows if/when the sector aborts early
@@ -102,16 +101,18 @@ module sd_controller #(
     input  logic       sdMISO,
     output logic       sdSCLK,
     input  logic       n_reset,
-    input  logic       n_rd,
+    output logic       fifoPush,
     input  logic       n_wr,
     input  logic [7:0] dataIn,
-    output logic [7:0] dataOut,
+    output logic [7:0] fifoOut,
     input  logic [2:0] regAddr,
+    output logic       init_busy,
+    output logic       block_busy,
+    output logic       wrEmpty,
     input  logic       clk,
 
     output logic [4:0]   ad_state,
     output logic [5:0]  ad_bit_count,
-    output logic [3:0]  ad_status4,
     output logic       ad_byte_count_zero,
     output logic       driveLED
 );
@@ -153,16 +154,19 @@ module sd_controller #(
 
     logic [55:0] cmd_out = '1;
     logic [39:0] recv_data = '0;
+    assign fifoOut = recv_data[7:0];    // one tick after MISO shifted in
+
 
     logic [7:0]  clkCount = '0;
     logic        HighSpeed = 1'b0;      // flag to switch to 25 MHz operation and back
-    logic [7:0]  status;
 
     logic        block_read = 1'b0;
     logic        block_write = 1'b0;
     logic        block_start_ack = 1'b0;
 
     int unsigned byte_counter = 0;
+    assign fifoPush = (state == ST_READ_BLOCK_DATA) &&
+                       (byte_counter > 0);  // skip both crc bytes
     assign      ad_byte_count_zero = (byte_counter == 0);
     int unsigned bit_counter  = 0;
     assign      ad_bit_count = bit_counter[5:0];
@@ -171,18 +175,12 @@ module sd_controller #(
     logic        response_mode = 1'b1;
     logic [7:0]  data_sig = 8'h00;
     logic [7:0]  din_latched = 8'h00;
-    logic [7:0]  dout = 8'h00;
 
     logic        sdhc = 1'b0;
-
-    logic        sd_read_flag = 1'b0;
-    logic        host_read_flag = 1'b0;
 
     logic        sd_write_flag = 1'b0;
     logic        host_write_flag = 1'b0;
 
-    logic        init_busy = 1'b1;
-    logic        block_busy = 1'b0;
 
     logic [31:0] address = 32'h0000_0000;
     int unsigned led_on_count = 0;
@@ -193,7 +191,7 @@ module sd_controller #(
         case (state)
             ST_RST, ST_IDLE: sclk_sig <= 1'b0;
             default: begin
-                if (HighSpeed == 1) sclk_sig <= clkCount[3];
+                if (HighSpeed == 1) sclk_sig <= clkCount[2];
                 else                sclk_sig <= clkCount[7];
             end
         endcase
@@ -223,27 +221,11 @@ module sd_controller #(
         end
     end
 
-    // Register read mux
-    always_comb begin
-        case (regAddr)
-            3'b000:  dataOut = dout;
-            3'b001:  dataOut = status;
-            default: dataOut = 8'h00;
-        endcase
-    end
-
     // Host write data handshake
     always_ff @(posedge n_wr) begin
         if ((regAddr == 3'b000) && (sd_write_flag == host_write_flag)) begin
             din_latched    <= dataIn;
             host_write_flag <= ~host_write_flag;
-        end
-    end
-
-    // Host read data handshake
-    always_ff @(posedge n_rd) begin
-        if ((regAddr == 3'b000) && (sd_read_flag != host_read_flag)) begin
-            host_read_flag <= ~host_read_flag;
         end
     end
 
@@ -258,7 +240,7 @@ module sd_controller #(
         end
     end
 
-    // 1. State, return_state, counters, recv_data control sdCS, cmd_out, sd_read_flag, dout
+    // 1. State, return_state, counters, recv_data control sdCS, cmd_out
     // if we are setting cmd_out, use sclk_negedge
     // if we are sampling recv_data, use sclk_posedge
     // if neither, probably doesnt need qualification
@@ -269,8 +251,6 @@ module sd_controller #(
             byte_counter <= 0;
             bit_counter  <= 0;
             recv_data    <= '0;
-            sd_read_flag <= 1'b0;
-            dout         <= 8'h00;
         end else begin
             case (state)
                 ST_RST: begin           // 0
@@ -279,7 +259,6 @@ module sd_controller #(
                     state        <= ST_INIT;
                     sdCS         <= 1'b1;
                     cmd_out      <= '1;
-                    sd_read_flag <= host_read_flag;
                 end
                 ST_INIT: begin          // 1
                     if (sclk_negedge) begin
@@ -289,6 +268,7 @@ module sd_controller #(
                 end
                 ST_CMD0: begin          // 2
                     if (sclk_negedge) begin
+                        sdCS        <= 1'b1;
                         bit_counter  <= 55;
                         cmd_out <= 56'hff_40_00_00_00_00_95;
                         return_state <= ST_CMD8;
@@ -297,14 +277,17 @@ module sd_controller #(
                 end
                 ST_CMD8: begin          // 3
                     if (sclk_negedge) begin
+                        sdCS        <= 1'b1;
                         bit_counter  <= 55;
                         cmd_out <= 56'hff_48_00_00_01_aa_87;
                         return_state <= ST_CMD55;
                         state        <= ST_SEND_REGREQ;
                     end
                 end
+		// cmd55 is the "prefix" command for ACMDs
                 ST_CMD55: begin         // 4
                     if (sclk_negedge) begin
+                        sdCS        <= 1'b1;
                         bit_counter  <= 55;
                         cmd_out <= 56'hff_77_00_00_00_00_01;
                         return_state <= ST_ACMD41;
@@ -313,6 +296,7 @@ module sd_controller #(
                 end
                 ST_ACMD41: begin        // 5
                     if (sclk_negedge) begin
+                        sdCS        <= 1'b1;
                         bit_counter  <= 55;
                         cmd_out <= 56'hff_69_40_00_00_00_77;
                         return_state <= ST_POLL_CMD;
@@ -320,13 +304,16 @@ module sd_controller #(
                     end
                 end
                 ST_POLL_CMD: begin      // 6
-                    if (sclk_posedge) begin
+                    if (sclk_negedge) begin
+                        sdCS        <= 1'b1;
                         if (recv_data[0] == 1'b0) state <= ST_CMD58;
+			// still busy; go round and do it again
                         else                      state <= ST_CMD55;
                     end
                 end
                 ST_CMD58: begin         // 7
                     if (sclk_negedge) begin
+                        sdCS        <= 1'b1;
                         bit_counter  <= 55;
                         cmd_out <= 56'hff_7a_00_00_00_00_fd;
                         return_state <= ST_CARDSEL;
@@ -334,20 +321,19 @@ module sd_controller #(
                     end
                 end
                 ST_CARDSEL: begin       // 8
-                    if (sclk_posedge) begin
+                    if (sclk_negedge) begin
                         if (recv_data[31] == 1'b0) state <= ST_CMD58;
                         else                       state <= ST_IDLE;
                     end
                 end
                 ST_IDLE: begin          // 9
-                    sdCS <= 1'b1;       // only place we de-assert
-                    byte_counter <= 0;
-                    sd_read_flag <= host_read_flag;
+                    sdCS <= 1'b1;
                     if (block_read)       state <= ST_READ_BLOCK_CMD;
                     else if (block_write) state <= ST_WRITE_BLOCK_CMD;
                 end
-                ST_READ_BLOCK_CMD: begin    // 10
+                ST_READ_BLOCK_CMD: begin    // 10 - CMD17
                     if (sclk_negedge) begin
+                        sdCS        <= 1'b1;
                         bit_counter  <= 55;
                         cmd_out <= {8'hff, 8'h51, address, 8'hff};
                         return_state <= ST_READ_BLOCK_WAIT;
@@ -355,6 +341,8 @@ module sd_controller #(
                     end
                 end
                 ST_READ_BLOCK_WAIT: begin       // 11
+                    // if ({recv_data[6:0], 1'b0} != 8'h00)
+                    //     state <= ST_IDLE;  // R1 check
                     if (sclk_posedge) begin
                         recv_data <= {recv_data[38:0], sdMISO};
                         if ({recv_data[6:0], sdMISO} == 8'hfe) begin
@@ -364,11 +352,14 @@ module sd_controller #(
                             state        <= ST_RECEIVE_BYTE;
                         end
                     end
-                end
+                end 
+                // use this for fifoPush - only one cycle please
                 ST_READ_BLOCK_DATA: begin       // 12
-                    if (byte_counter == 0) begin
-                        state        <= ST_IDLE;
-                    end else if (sd_read_flag == host_read_flag) begin  // previous byte was read
+                    if (byte_counter == 0) begin    // crc byte 2
+                        bit_counter  <= 7;
+                        return_state <= ST_IDLE;
+                        state        <= ST_RECEIVE_BYTE;
+                    end else begin
                         byte_counter <= byte_counter - 1;
                         bit_counter  <= 7;
                         return_state <= ST_READ_BLOCK_DATA;
@@ -418,18 +409,20 @@ module sd_controller #(
                         recv_data <= {recv_data[38:0], sdMISO};
                         if (bit_counter > 0)
                             bit_counter <= bit_counter - 1;
-                        else begin
+                        else begin  // bit_counter == 0
                             state <= return_state;
-                            if ((return_state == ST_READ_BLOCK_DATA) &&
-                                (byte_counter > 0)) begin
-                                dout <= recv_data[7:0];
-                                sd_read_flag <= ~sd_read_flag;      // mark unread
-                            end
+                            // if real data received then flag it
+                            // (byte counter = 0 for both crc bytes)
+                            // if ((return_state == ST_READ_BLOCK_DATA) &&
+                            //     (byte_counter > 0)) begin
+                            //     fifoPush <= 1'b1;
+                            // use ST_READ_BLOCK_DATA for this
                         end
                     end
                 end
                 ST_WRITE_BLOCK_CMD: begin
                     if (sclk_negedge) begin
+                        sdCS        <= 1'b1;
                         bit_counter  <= 55;
                         cmd_out <= {8'hff, 8'h58, address, 8'hff};
                         return_state <= ST_WRITE_BLOCK_INIT;
@@ -471,7 +464,7 @@ module sd_controller #(
     // 4. HighSpeed
     always_ff @(posedge clk or negedge n_reset) begin
         if (!n_reset)         HighSpeed <= 1'b0;
-        else if (state == ST_IDLE) HighSpeed <= 1'b0;
+        else if (state == ST_IDLE) HighSpeed <= 1'b1;
     end
 
     // 6. sd_write_flag
@@ -573,12 +566,7 @@ module sd_controller #(
     assign sdSCLK = sclk_sig;
     assign sdMOSI = cmd_mode ? cmd_out[55] : data_sig[7];
 
-    assign status[7]   = (host_write_flag == sd_write_flag) ? 1'b1 : 1'b0;
-    assign status[6]   = (host_read_flag  != sd_read_flag)  ? 1'b1 : 1'b0;
-    assign status[5]   = block_busy;
-    assign status[4]   = init_busy;
-    assign status[3:0] = 4'b0000;
-    assign ad_status4 = status[7:4];
+    assign wrEmpty     = (host_write_flag == sd_write_flag) ? 1'b1 : 1'b0;
 
     // Synchronous drive LED stretcher
     always_ff @(posedge clk) begin
