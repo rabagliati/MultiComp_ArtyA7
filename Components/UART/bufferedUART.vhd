@@ -33,7 +33,7 @@ entity bufferedUART is
         txClock : in  std_logic; -- 16 x baud rate
         rxd     : in  std_logic;
         txd     : out std_logic;
-		n_rts   : out std_logic :='0'; -- start in ready to recieve state
+	n_rts   : out std_logic :='0'; -- start in ready to recieve state
         n_cts   : in  std_logic;
         n_dcd   : in  std_logic
     );

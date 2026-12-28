@@ -7,7 +7,7 @@ OUT_MEM="SCMonitor-cpmboot.mem"
 [[ -f "$BASE_HEX" ]]  || { echo "Error: missing $BASE_HEX" >&2; exit 1; }
 [[ -f "$PATCH_HEX" ]] || { echo "Error: missing $PATCH_HEX" >&2; exit 1; }
 
-# patch command (replacing "ROM" command) and code snippet
+# patch command ("CPM" replacing "ROM" command) and jump address 0x1F00
 srec_cat $BASE_HEX -intel \
          $PATCH_HEX -intel \
          - -hex_dump --contradictory-bytes=ignore -redundant-bytes=ignore \

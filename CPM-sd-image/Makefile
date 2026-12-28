@@ -23,6 +23,7 @@ $(BIN): $(SRC) | $(BUILD)
 		--sym=$(SYM) \
 		--cleanonerror \
 		$(SRC)
+	echo now go to ROMS directory and splice it in
 
 clean:
 	rm -rf $(BUILD)
@@ -33,3 +34,6 @@ info:
 	@echo "HEX=$(HEX)"
 	@echo "LST=$(LST)"
 	@echo "SYM=$(SYM)"
+
+ccp.asm:
+	z80dasm --origin=0xD000 --labels --address --source --output=ccp.asm ccp_bdos_cbios.img

@@ -102,7 +102,7 @@ module sd_controller #(
     output logic       sdSCLK,
     input  logic       n_reset,
     output logic       fifoPush,
-    input  logic       n_wr,
+    input  logic       wr,
     input  logic [7:0] dataIn,
     output logic [7:0] fifoOut,
     input  logic [2:0] regAddr,
@@ -165,8 +165,6 @@ module sd_controller #(
     logic        block_start_ack = 1'b0;
 
     int unsigned byte_counter = 0;
-    assign fifoPush = (state == ST_READ_BLOCK_DATA) &&
-                       (byte_counter > 0);  // skip both crc bytes
     assign      ad_byte_count_zero = (byte_counter == 0);
     int unsigned bit_counter  = 0;
     assign      ad_bit_count = bit_counter[5:0];
@@ -201,40 +199,42 @@ module sd_controller #(
 
 
     // Address registers (SDLBA0..SDLBA2)
-	// sdsc address 0..8 (first 9 bits) always zero because each sector is 512 bytes
-    always_ff @(posedge n_wr) begin
-        if (!sdhc) begin        // SDSC card
-            case (regAddr)
-                3'b010: address[16:9]  <= dataIn;
-                3'b011: address[24:17] <= dataIn;
-                3'b100: address[31:25] <= dataIn[6:0];
-                default: ;
-            endcase
-        end else begin          // -- SDHC card
-	    // SDHC address is the 512 bytes block address. starts at bit 0
-            case (regAddr)
-                3'b010: address[7:0]   <= dataIn;
-                3'b011: address[15:8]  <= dataIn;
-                3'b100: address[23:16] <= dataIn;
-                default: ;
-            endcase
+    // sdsc address 0..8 (first 9 bits) always zero because each sector is 512 bytes
+    always_ff @(posedge clk) begin
+        if (wr) begin
+            if (!sdhc) begin        // SDSC card
+                case (regAddr)
+                    3'b010: address[16:9]  <= dataIn;
+                    3'b011: address[24:17] <= dataIn;
+                    3'b100: address[31:25] <= dataIn[6:0];
+                    default: ;
+                endcase
+            end else begin          // -- SDHC card
+                // SDHC address is the 512 bytes block address. starts at bit 0
+                case (regAddr)
+                    3'b010: address[7:0]   <= dataIn;
+                    3'b011: address[15:8]  <= dataIn;
+                    3'b100: address[23:16] <= dataIn;
+                    default: ;
+                endcase
+            end
         end
     end
 
     // Host write data handshake
-    always_ff @(posedge n_wr) begin
-        if ((regAddr == 3'b000) && (sd_write_flag == host_write_flag)) begin
+    always_ff @(posedge clk) begin
+        if (wr && (regAddr == 3'b000) && (sd_write_flag == host_write_flag)) begin
             din_latched    <= dataIn;
             host_write_flag <= ~host_write_flag;
         end
     end
 
     // Command register (SDCONTROL)
-    always_ff @(posedge n_wr or posedge init_busy or posedge block_start_ack) begin
+    always_ff @(posedge clk) begin
         if (init_busy || block_start_ack) begin
             block_read  <= 1'b0;
             block_write <= 1'b0;
-        end else if (regAddr == 3'b001) begin
+        end else if (wr && (regAddr == 3'b001)) begin
             if (dataIn == 8'h00) block_read  <= 1'b1;
             if (dataIn == 8'h01) block_write <= 1'b1;
         end
@@ -244,7 +244,7 @@ module sd_controller #(
     // if we are setting cmd_out, use sclk_negedge
     // if we are sampling recv_data, use sclk_posedge
     // if neither, probably doesnt need qualification
-    always_ff @(posedge clk or negedge n_reset) begin
+    always_ff @(posedge clk) begin
         if (!n_reset) begin
             state        <= ST_RST;
             return_state <= ST_IDLE;
@@ -346,15 +346,15 @@ module sd_controller #(
                     if (sclk_posedge) begin
                         recv_data <= {recv_data[38:0], sdMISO};
                         if ({recv_data[6:0], sdMISO} == 8'hfe) begin
-                            byte_counter <= 513;
+                            byte_counter <= 512;
                             bit_counter  <= 7;
                             return_state <= ST_READ_BLOCK_DATA;
                             state        <= ST_RECEIVE_BYTE;
                         end
                     end
                 end 
-                // use this for fifoPush - only one cycle please
                 ST_READ_BLOCK_DATA: begin       // 12
+                    fifoPush <= 0;
                     if (byte_counter == 0) begin    // crc byte 2
                         bit_counter  <= 7;
                         return_state <= ST_IDLE;
@@ -413,10 +413,8 @@ module sd_controller #(
                             state <= return_state;
                             // if real data received then flag it
                             // (byte counter = 0 for both crc bytes)
-                            // if ((return_state == ST_READ_BLOCK_DATA) &&
-                            //     (byte_counter > 0)) begin
-                            //     fifoPush <= 1'b1;
-                            // use ST_READ_BLOCK_DATA for this
+                            if ((return_state == ST_READ_BLOCK_DATA) && (byte_counter > 0))
+                                fifoPush <= 1'b1;
                         end
                     end
                 end

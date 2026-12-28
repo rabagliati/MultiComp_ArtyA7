@@ -38,8 +38,8 @@ RTS_LOW		.EQU	095H
 
 ACIA0_D		.EQU	$81
 ACIA0_C		.EQU	$80
-ACIA1_D		.EQU	$83
-ACIA1_C		.EQU	$82
+ACIA1_D		.EQU	$41
+ACIA1_C		.EQU	$40
 
 nmi		.EQU	66H
 
@@ -150,12 +150,12 @@ boot:
 
 		CALL	printInline
 		.DB FF
-		.TEXT "CP/M BIOS 2.0 by G. Searle 2013"
+		.DB "CP/M BIOS 2.0 by G. Searle 2013"
 		.DB CR,LF
 		.DB CR,LF
-		.TEXT "CP/M 2.2 "
-		.TEXT	"(c)"
-		.TEXT	" 1979 by Digital Research"
+		.DB "CP/M 2.2 "
+		.DB	"(c)"
+		.DB	" 1979 by Digital Research"
 		.DB CR,LF,0
 
 		; CALL sdPreamble??
@@ -184,8 +184,8 @@ wboot:
 wbRdAllSecs:
 
 wBrdWait1: IN	A,(SD_STATUS)
-		CP	128
-		JR	NZ,wBrdWait1
+                BIT     7,A
+		JR	Z,wBrdWait1
 		
 		LD	A,(hstsec)
 		OUT	(SD_LBA0),A
@@ -200,8 +200,8 @@ wBrd4secs:
 wBrdByte:
 
 wBrdWait2: IN	A,(SD_STATUS)
-		CP	224	; Read byte waiting
-		JR	NZ,wBrdWait2
+                BIT     6,A	; Read byte waiting
+		JR	Z,wBrdWait2
 
 		IN	A,(SD_DATA)
 
@@ -715,15 +715,15 @@ readhst:
         PUSH    HL
 
 rdWait1: IN      A,(SD_STATUS)
-        CP      128             ; Check for ready status
-        JR      NZ,rdWait1
+        BIT     7,A            ; Check for ready status
+        JR      Z,rdWait1
 
         ; Add multiple status checks before starting read
         LD      B,3            ; Check status 3 times
 rdCheck1:
         IN      A,(SD_STATUS)
-        CP      128
-        JR      NZ,rdCheck1
+        BIT     7,A
+        JR      Z,rdCheck1
         DJNZ    rdCheck1
         
         CALL    setLBAaddr
@@ -738,16 +738,16 @@ rd4secs:
 rdByte:
 
 rdWait2: IN      A,(SD_STATUS)
-        CP      224            ; Read byte waiting
-        JR      NZ,rdWait2
+        BIT     6,A            ; Read byte waiting
+        JR      Z,rdWait2
 
         ; Add extra validation checks before each read
         PUSH    BC            ; Save main counters
         LD      B,2          ; Check status twice
 rdCheck2:
         IN      A,(SD_STATUS)
-        CP      224
-        JR      NZ,rdCheck2
+        BIT     6,A
+        JR      Z,rdCheck2
         DJNZ    rdCheck2
         POP     BC           ; Restore main counters
 
@@ -771,8 +771,8 @@ rdDelay:
         LD      B,0
 rdWaitFinal:
         IN      A,(SD_STATUS)
-        CP      128             ; Wait for ready status
-        JR      NZ,rdWaitFinal
+        BIT     7,A          ; Wait for ready status
+        JR      Z,rdWaitFinal
         DJNZ    rdWaitFinal
 
         POP     HL
@@ -794,8 +794,8 @@ writehst:
         PUSH    HL
 
 wrWait1: IN      A,(SD_STATUS)
-        CP      128
-        JR      NZ,wrWait1
+        BIT     7,A
+        JR      Z,wrWait1
 
         CALL    setLBAaddr
         
@@ -809,16 +809,16 @@ wr4secs:
 wrByte:
     
 wrWait2: IN      A,(SD_STATUS)
-        CP      160     ; Write buffer empty
-        JR      NZ,wrWait2
+        BIT     5,A     ; Write buffer empty
+        JR      Z,wrWait2
 
         ; Add multiple status checks before proceeding with write
         PUSH    BC      ; Save main counters
         LD      B,3    ; Check status 3 times
 wrCheck:
         IN      A,(SD_STATUS)
-        CP      160
-        JR      NZ,wrCheck
+        BIT     5,A
+        JR      Z,wrCheck
         DJNZ    wrCheck
         POP     BC      ; Restore main counters
 
@@ -835,8 +835,8 @@ wrCheck:
         LD      B,0
 wrWaitFinal:
         IN      A,(SD_STATUS)
-        CP      128             ; Wait for ready status
-        JR      NZ,wrWaitFinal
+        BIT     7,A           ; Wait for ready status
+        JR      Z,wrWaitFinal
         DJNZ    wrWaitFinal
 
         POP     HL
@@ -860,7 +860,7 @@ nextILChar:	LD 	A,(HL)
 		JR	Z,endOfPrint
 		LD  	C,A
 		CALL 	conout		; Print to TTY
-		iNC 	HL
+		INC 	HL
 		JR	nextILChar
 endOfPrint:	INC 	HL 		; Get past "null" terminator
 		POP 	BC
@@ -926,19 +926,22 @@ hstBufEnd:	.EQU	$
 
 biosEnd:	.EQU	$
 
-; Disable the ROM, pop the active IO port from the stack (supplied by monitor),
+; Disable the ROM. Even though bios cold boot disables the ROM, we need to write
+; to low RAM here, so we need to do it now.
+; then pop the active IO port from the stack (supplied by monitor),
 ; then start CP/M
+		.org	0FFD0H
 popAndRun:
 		LD	A,$01 
 		OUT	($38),A
 
-		POP	AF
-		CP	$01
-		JR	Z,consoleAtB
+		POP	AF           ; from SCMonitor, console is 1->1,  or 3->0
+                DEC     A
+		JR	NZ,consoleAtB
 		LD	A,$01 ;(List is TTY:, Punch is TTY:, Reader is TTY:, Console is CRT:)
 		JR	setIOByte
 consoleAtB:	LD	A,$00 ;(List is TTY:, Punch is TTY:, Reader is TTY:, Console is TTY:)
-setIOByte:	LD (iobyte),A
+setIOByte:	LD      (iobyte),A
 		JP	bios
 
 

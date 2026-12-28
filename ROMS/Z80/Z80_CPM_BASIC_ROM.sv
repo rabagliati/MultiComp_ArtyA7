@@ -7,7 +7,7 @@ module Z80_CPM_BASIC_ROM #(
     // BASMON.mem ??
     // monitor.mem ?
     // GS32kwithmon.mem boots, displays, hangs
-    // SCMonitor-v100-R1-RC2014-08k-ROM.mem
+    // SCMonitor-cpmboot.mem
     parameter string MEM_FILE = "SCMonitor-cpmboot.mem"
 ) (
     input  logic [ADDR_WIDTH-1:0] address,

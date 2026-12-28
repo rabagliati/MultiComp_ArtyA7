@@ -14,7 +14,7 @@ ROM_OFF     EQU 01H             ; Value written to disable ROM (verify active st
 KACONDEV    EQU 0040H           ; SCMonitor console device
 ;CBIOS_BOOT  EQU 0E600H          ; Cold-boot entry point in your CBIOS jump table
 RAM_DEST    EQU 0C000H          ; Destination start address in high RAM
-POPANDRUN   EQU 0FFFEH          ; snippet in CBIOS code
+POPANDRUN   EQU 0FFFEH          ; boot vector at top of memory
 START_LBA0  EQU 00H             ; First 512B block of CP/M system track on slice A:
 START_LBA1  EQU 00H
 START_LBA2  EQU 00H
@@ -46,16 +46,15 @@ BLK_LOOP:
 
 NEXT_BLK:
         DJNZ    BLK_LOOP
-        JP      0
-
-        LD      HL,0FFFFH
-        LD      DE,0EFFFH
+        LD      C, 27H          ; console devices
+        RST     0x30            ; SCMonitor API entry
+        LD      A, E            ; results in D,E
+        PUSH    AF
+        LD      DE,0FFFFH
+        LD      HL,0EFFFH
         LD      BC,03000H
         LDDR
 
-        LD      A, (KACONDEV)   ; inverted version ends up at 0003H ?
-        AND     3               ; restrict to CON:
-        PUSH    AF
         LD      HL,(POPANDRUN)  ; dw     popAndRun
         JP      (HL)
 
