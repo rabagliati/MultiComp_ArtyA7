@@ -65,12 +65,19 @@ module MicrocomputerZ80CPM #(
     logic [7:0]  interface1DataOut;
     logic [7:0]  interface2DataOut;
 
-    logic [7:0]  fifoIn;
-    logic [7:0]  fifoOut;
-    logic        fifoPush;
-    logic        fifoEmpty;
-    logic        fifoFull;
-    logic        fifoHalf;
+    logic [7:0]  rdFifoIn;
+    logic [7:0]  rdFifoOut;
+    logic        rdFifoPush;
+    logic        rdFifoEmpty;
+    logic        rdFifoFull;
+    logic        rdFifoHalf;
+
+    logic [7:0]  wrFifoIn;
+    logic [7:0]  wrFifoOut;
+    logic        wrFifoPush;
+    logic        wrFifoEmpty;
+    logic        wrFifoFull;
+    logic        wrFifoHalf;
 
     logic        n_memWR;
     logic        n_memRD;
@@ -91,10 +98,8 @@ module MicrocomputerZ80CPM #(
     logic        n_interface1CS;
     logic        n_interface2CS;
     logic        sdCard_wr;
-    logic        n_sdCard_fifo;
     logic        init_busy;
     logic        block_busy;
-    logic        wrEmpty;
 
     logic [15:0] serialClkCount = 16'h0000;
     logic [5:0]  cpuClkCount    = 6'd0;
@@ -131,11 +136,13 @@ module MicrocomputerZ80CPM #(
     assign n_memWR = n_WR | n_MREQ;
     assign n_ioRD  = n_RD | n_IORQ;
     assign n_memRD = n_RD | n_MREQ;
-    // ioWR is asserted for multiple clk cycles. we need a single cycle one
-    logic        prev_ioWR;
+    // ioRD, ioWR is asserted for multiple clk cycles. we need a single cycle versions
+    logic        prev_ioRD, prev_ioWR;
     always_ff @(posedge clk) begin
+        prev_ioRD <= n_ioRD;
         prev_ioWR <= n_ioWR;
     end
+    assign       ioRD = ~prev_ioRD && n_ioRD;   // rising edge, end of cycle, positive logic
     assign       ioWR = prev_ioWR && ~n_ioWR;   // falling edge, beginning of cycle, positive logic
 
     // assign address = cpuAddress;
@@ -281,18 +288,24 @@ module MicrocomputerZ80CPM #(
                            is_rst_any
                        );
 
-    assign address[15:1] = cpuAddress[15:1];
-    assign address[0]    = is_flow_opc;
+    // assign address[15:2] = cpuAddress[15:2];
+    // assign address[1] = n_RomActive;
+    // assign address[0]    = is_flow_opc;
 
-    // assign address[7:0] = cpuDataIn;
+    assign address[7:0] = wrFifoOut;
     // assign address[8] = n_interface1CS;
     // assign address[9] = n_interface2CS;
     // assign address[10] = ad_byte_count_zero;
-    // assign address[11] = fifoEmpty;
-    // assign address[12] = sdCS;
-    // assign address[13] = sdSCLK;
-    // assign address[14] = sdMOSI;
-    // assign address[15] = sdMISO;
+
+    assign address[8]    = is_flow_opc;
+    assign address[9] =  sdCard_wr;
+    assign address[10] = wrFifoFull;
+    assign address[11] = wrFifoEmpty;
+    assign address[12] = sdCS;
+    assign address[13] = sdSCLK;
+    assign address[14] = sdMOSI;
+    assign address[15] = sdMISO;
+
     // assign address[10] = cpuAddress[0];
     // assign address[12] = uart_rx;
     // assign address[13] = uart_tx_s;
@@ -307,20 +320,25 @@ module MicrocomputerZ80CPM #(
     // assign address[10] =  fifoEmpty;
 
     sd_controller sd1 (
-        .sdCS,
-        .sdMOSI,
-        .sdMISO,
-        .sdSCLK,
-        .wr     (sdCard_wr),
-        .fifoPush,
-        .n_reset  (reset_n_internal),
-        .dataIn   (cpuDataOut),
-        .fifoOut  (fifoIn),
-        .regAddr  (cpuAddress[2:0]),
-        .init_busy,
-        .block_busy,
-        .wrEmpty,
-        .clk      (clk),
+        .sdCS,                             // output
+        .sdMOSI,                           // output
+        .sdMISO,                            // input
+        .sdSCLK,                           // output
+        .controlWr      (sdCard_wr),        // input
+        .controlData    (cpuDataOut),       // input
+        .controlAddr    (cpuAddress[2:0]),  // input
+
+        .readData       (rdFifoIn),        // output
+        .readPush       (rdFifoPush),      // output
+
+        .writeData      (wrFifoOut),        // input
+        .writePop       (wrFifoPop),      // output
+        .writeStart     (wrFifoHalf),       // input
+
+        .init_busy,                        // output
+        .block_busy,                       // output
+        .n_reset        (reset_n_internal), // input
+        .clk,                               // input
         .ad_state,
         .ad_bit_count,
         .ad_byte_count_zero
@@ -362,34 +380,44 @@ module MicrocomputerZ80CPM #(
     assign switchesDataOut = {btn, sw};
 
     // Chip selects
-    assign n_basRomCS       = ((cpuAddress[15:13] == 3'b000) && !n_RomActive) ? 1'b0 : 1'b1; // 8K at 0000h
-    assign n_interface1CS   = ((cpuAddress[7:1] == 7'b1000000) && (!n_ioWR || !n_ioRD)) ? 1'b0 : 1'b1; // $80-$81
-    assign n_interface2CS   = ((cpuAddress[7:1] == 7'b0100000) && (!n_ioWR || !n_ioRD)) ? 1'b0 : 1'b1; // $40-$41
-    assign sdCard_wr      = ((cpuAddress[7:3] == 5'b10001)   && (ioWR))            ? 1'b1 : 1'b0; // $88-$8F positive logic
-    assign n_sdCard_fifo    = ((cpuAddress[7:0] == 8'h88)      && (!n_ioRD))         ? 1'b0 : 1'b1; // $88
-    assign n_sdCard_st      = ((cpuAddress[7:0] == 8'h89)      && (!n_ioRD))         ? 1'b0 : 1'b1; // $89
-    assign n_switchesCS     = ((cpuAddress[7:0] == 8'h9C)      && (!n_ioRD))         ? 1'b0 : 1'b1; // $9C
+    assign n_basRomCS       = ((cpuAddress[15:13] == 3'b000) && !n_RomActive) ? 0 : 1; // 8K at 0000h
+    assign n_interface1CS   = ((cpuAddress[7:1] == 7'b1000000) && (!n_ioWR || !n_ioRD)) ? 0 : 1; // $80-$81
+    assign n_interface2CS   = ((cpuAddress[7:1] == 7'b0100000) && (!n_ioWR || !n_ioRD)) ? 0 : 1; // $40-$41
+    assign sdCard_wr    = ((cpuAddress[7:3] == 5'b10001)   && (ioWR)); // $88-$8F positive logic
+    assign n_sdCard_rd      = ((cpuAddress[7:0] == 8'h88)      && (!n_ioRD))            ? 0 : 1; // $88
+    assign n_sdCard_st      = ((cpuAddress[7:0] == 8'h89)      && (!n_ioRD))         ? 0 : 1; // $89
+    assign n_switchesCS     = ((cpuAddress[7:0] == 8'h9C)      && (!n_ioRD))         ? 0 : 1; // $9C
     assign n_internalRam1CS = ~n_basRomCS;
 
-    //  we need this to just blip read fifo
-    logic        prev_sdCard_fifo;
-    always_ff @(posedge clk) begin
-        prev_sdCard_fifo <= n_sdCard_fifo;
-    end
-    assign       next_fifo = ~prev_sdCard_fifo && n_sdCard_fifo;
+    assign sdCard_next    = ((cpuAddress[7:0] == 8'h88)      && (ioRD)); // $88 - blip
 
     queue #(
         .DWIDTH(8),
         .AWIDTH(9)
-    ) _sdFifo (
+    ) _sdRdFifo (
         .clk        (clk),
-        .read_cmd   (next_fifo),              // input
-        .write_cmd  (fifoPush),
-        .write_data (fifoIn),    // write data to FIFO, a pulse, but at the right time
-        .read_data  (fifoOut),    // read data from FIFO
-        .full       (fifoFull),         // no space to write in FIFO
-        .empty      (fifoEmpty),        // nothing to read from FIFO
-        .half       (fifoHalf),
+        .read_cmd   (sdCard_next),              // input
+        .write_cmd  (rdFifoPush),
+        .write_data (rdFifoIn),    // write data to FIFO
+        .read_data  (rdFifoOut),    // read data from FIFO
+        .full       (rdFifoFull),         // no space to write in FIFO
+        .empty      (rdFifoEmpty),        // nothing to read from FIFO
+        .half       (rdFifoHalf),
+        .reset      (~reset_n_internal)
+    );
+
+    queue #(
+        .DWIDTH(8),
+        .AWIDTH(9)
+    ) _sdWrFifo (
+        .clk        (clk),
+        .read_cmd   (wrFifoPop),              // input
+        .write_cmd  (sdCard_wr),
+        .write_data (cpuDataOut),    // write data to FIFO
+        .read_data  (wrFifoOut),    // read data from FIFO
+        .full       (wrFifoFull),         // no space to write in FIFO
+        .empty      (wrFifoEmpty),        // nothing to read from FIFO
+        .half       (wrFifoHalf),
         .reset      (~reset_n_internal)
     );
 
@@ -398,14 +426,14 @@ module MicrocomputerZ80CPM #(
         if (!n_interface1CS)      cpuDataIn = interface1DataOut;
         else if (!n_interface2CS) cpuDataIn = interface2DataOut;
         else if (!n_switchesCS)   cpuDataIn = switchesDataOut;
-        else if (!n_sdCard_fifo)  cpuDataIn = fifoOut;
-        else if (!n_sdCard_st)    cpuDataIn = { wrEmpty, !fifoEmpty, block_busy, init_busy, 4'b0000 } ;
+        else if (!n_sdCard_rd)    cpuDataIn = rdFifoOut;
+        else if (!n_sdCard_st)    cpuDataIn = { ~wrFifoFull, !rdFifoEmpty, block_busy, init_busy, 4'b0000 } ;
         else if (!n_basRomCS)     cpuDataIn = basRomData;
         else if (!n_internalRam1CS) cpuDataIn = internalRam1DataOut;
         else                      cpuDataIn = 8'hFF;
     end
 
-    assign led        = { wrEmpty, !fifoEmpty, block_busy, init_busy };
+    assign led        = { ~wrFifoFull, !rdFifoEmpty, block_busy, init_busy };
 
     // Clock dividers & DDS baud generator
     assign serialClock = serialClkCount[15];
