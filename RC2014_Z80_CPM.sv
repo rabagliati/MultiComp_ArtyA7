@@ -71,6 +71,7 @@ module MicrocomputerZ80CPM #(
     logic        rdFifoEmpty;
     logic        rdFifoFull;
     logic        rdFifoHalf;
+    wire         rdFifoPop;
 
     logic [7:0]  wrFifoIn;
     logic [7:0]  wrFifoOut;
@@ -78,12 +79,16 @@ module MicrocomputerZ80CPM #(
     logic        wrFifoEmpty;
     logic        wrFifoFull;
     logic        wrFifoHalf;
+    wire         wrFifoPop;
 
     logic        n_memWR;
     logic        n_memRD;
 
     logic        n_ioWR;
     logic        n_ioRD;
+    wire         ioRD, ioWR;
+
+    wire         n_sdCard_rd, n_sdCard_st;
 
     logic        n_MREQ  = 1'b1;
     logic        n_IORQ  = 1'b1;
@@ -292,15 +297,15 @@ module MicrocomputerZ80CPM #(
     // assign address[1] = n_RomActive;
     // assign address[0]    = is_flow_opc;
 
-    assign address[7:0] = wrFifoOut;
+    // assign address[7:0] = rdFifoOut;
     // assign address[8] = n_interface1CS;
     // assign address[9] = n_interface2CS;
     // assign address[10] = ad_byte_count_zero;
 
     assign address[8]    = is_flow_opc;
-    assign address[9] =  sdCard_wr;
-    assign address[10] = wrFifoFull;
-    assign address[11] = wrFifoEmpty;
+    assign address[9] =  ad_byte_count_zero;
+    assign address[10] = rdFifoPop;
+    assign address[11] = rdFifoEmpty;
     assign address[12] = sdCS;
     assign address[13] = sdSCLK;
     assign address[14] = sdMOSI;
@@ -313,11 +318,12 @@ module MicrocomputerZ80CPM #(
     // assign address[15] = uart2_tx;
 
     // assign address[7:0] = fifoOut;
-    // assign address[4:0] = ad_state;
-
+    assign address[4:0] = ad_state;
+    assign address[5] =  wrFifoEmpty;
+    assign address[6] =  wrFifoHalf;
+    assign address[7] =  wrFifoPush;
     // assign address[8] = ~n_sdCard_fifo;
     // assign address[9] = fifoPush;
-    // assign address[10] =  fifoEmpty;
 
     sd_controller sd1 (
         .sdCS,                             // output
@@ -389,14 +395,15 @@ module MicrocomputerZ80CPM #(
     assign n_switchesCS     = ((cpuAddress[7:0] == 8'h9C)      && (!n_ioRD))         ? 0 : 1; // $9C
     assign n_internalRam1CS = ~n_basRomCS;
 
-    assign sdCard_next    = ((cpuAddress[7:0] == 8'h88)      && (ioRD)); // $88 - blip
+    assign rdFifoPop    = ((cpuAddress[7:0] == 8'h88) && ioRD); // $88 - blip
+    assign wrFifoPush   = ((cpuAddress[7:0] == 8'h88) && ioWR); // $88 - blip
 
     queue #(
         .DWIDTH(8),
         .AWIDTH(9)
     ) _sdRdFifo (
         .clk        (clk),
-        .read_cmd   (sdCard_next),              // input
+        .read_cmd   (rdFifoPop),              // input
         .write_cmd  (rdFifoPush),
         .write_data (rdFifoIn),    // write data to FIFO
         .read_data  (rdFifoOut),    // read data from FIFO
@@ -412,7 +419,7 @@ module MicrocomputerZ80CPM #(
     ) _sdWrFifo (
         .clk        (clk),
         .read_cmd   (wrFifoPop),              // input
-        .write_cmd  (sdCard_wr),
+        .write_cmd  (wrFifoPush),
         .write_data (cpuDataOut),    // write data to FIFO
         .read_data  (wrFifoOut),    // read data from FIFO
         .full       (wrFifoFull),         // no space to write in FIFO
