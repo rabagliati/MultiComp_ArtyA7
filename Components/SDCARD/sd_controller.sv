@@ -1,10 +1,25 @@
-// VHDL SD card interface
+// SD card interface, converted to SystemVerilog from sd_controller.vhd
 // Reads and writes a single block of data as a data stream
 
 // Adapted from design by Steven J. Merrifield, June 2008
 // Read states are derived from the Apple II emulator by Stephen Edwards
 
 // This version of the code contains modifications copyright by Grant Searle 2013
+// You are free to use this file in your own projects but must never charge for it nor use it without
+// acknowledgement.
+// Please ask permission from Grant Searle before republishing elsewhere.
+// If you use this file or any part of it, please add an acknowledgement to myself and
+// a link back to my main web site http://searle.hostei.com/grant/
+// and to the "multicomp" page at http://searle.hostei.com/grant/Multicomp/index.html
+//
+// Please check on the above web pages to see if there are any updates before using this file.
+// If for some reason the page is no longer available, please search for "Grant Searle"
+// on the internet to see if I have moved to another web hosting service.
+//
+// Grant Searle
+// eMail address available on my main web page link above.
+// Minor changes by foofoobedoo@gmail.com
+// Additional functionality to provide SDHC support and 25 MHz SPI-clock by Rienk Koolstra.
 //
 // This design uses the SPI interface and supports "standard capacity" (SDSC) and
 // "high capacity" (SDHC) cards.
@@ -42,8 +57,9 @@
 // The end result of all this is that the addressing looks the same for SDSC and SDHC cards.
 //
 // SDSTATUS (RO)
-//    b7     Write Data Byte can be accepted
-//    b6     Read Data Byte available
+//    b7     Write FIFO not full: a write data byte can be accepted
+//           (does NOT mean the previous command has completed - use b5 and b4)
+//    b6     Read FIFO not empty: a read data byte is available
 //    b5     Block Busy
 //    b4     Init Busy
 //    b3     Unused. Read 0
@@ -56,21 +72,31 @@
 //           0x01 Write block
 //
 //
+// SDDATA and SDSTATUS are decoded outside this module. Data passes through a read FIFO and a
+// write FIFO, also outside, connected to readData/readPush and writeData/writePop.
+//
 // To read a 512-byte block from the SDCARD:
-// Wait until SDSTATUS=0x80 (ensures previous cmd has completed)
+// Wait until SDSTATUS b5 and b4 are both 0 (ensures previous cmd has completed)
 // Write SDLBA0, SDLBA1 SDLBA2 to select block index to read from
 // Write 0 to SDCONTROL to issue read command
 // Loop 512 times:
-//     Wait until SDSTATUS=0xE0 (read byte ready, block busy)
+//     Wait until SDSTATUS b6 is 1 (read byte ready)
 //     Read byte from SDDATA
+// The card is not paused if the read FIFO fills, so start reading promptly.
 //
 // To write a 512-byte block to the SDCARD:
-// Wait until SDSTATUS=0x80 (ensures previous cmd has completed)
+// Wait until SDSTATUS b5 and b4 are both 0 (ensures previous cmd has completed)
 // Write SDLBA0, SDLBA1 SDLBA2 to select block index to write to
-// Write 1 to SDCONTROL to issue write command
 // Loop 512 times:
-//     Wait until SDSTATUS=0xA0 (block busy)
+//     Wait until SDSTATUS b7 is 1 (room in write FIFO)
 //     Write byte to SDDATA
+// Write 1 to SDCONTROL to issue write command
+// All 512 bytes must be in the FIFO first: the controller does not wait for data.
+//
+// Never change SDLBA or write SDCONTROL while b5 or b4 is 1. The command would be queued, and
+// could then use the wrong block address, or be lost.
+//
+// Card errors are not detected or reported, and there is no timeout.
 //
 // At HW level each data transfer is 515 bytes: a start byte, 512 data bytes,
 // 2 CRC bytes. CRC need not be valid in SPI mode, *except* for CMD0.
@@ -80,7 +106,7 @@
 // All you need is the "Part 1 Physical Layer Simplified Specification"
 
 module sd_controller #(
-    parameter int CLKEDGE_DIVIDER = 100  // 50MHz / 100 -> ~250kHz sdSCLK during init
+    parameter int CLKEDGE_DIVIDER = 100  // not used: see clock divider below
 ) (
     output logic       sdCS,
     output logic       sdMOSI,
@@ -115,7 +141,7 @@ module sd_controller #(
         ST_POLL_CMD,                    // 6
         ST_CMD58,                       // 7
         ST_CARDSEL,                     // 8
-        ST_IDLE,                        // 9
+        ST_IDLE,                        // 9 - wait for read or write pulse
         ST_READ_BLOCK_CMD,              // 10
         ST_READ_BLOCK_WAIT,             // 11
         ST_READ_BLOCK_DATA,             // 12
@@ -125,10 +151,10 @@ module sd_controller #(
         ST_RECEIVE_BYTE_WAIT,           // 16
         ST_RECEIVE_BYTE,                // 17
         ST_WRITE_BLOCK_CMD,             // 18
-        ST_WRITE_BLOCK_INIT,            // 19
-        ST_WRITE_BLOCK_DATA,            // 20
-        ST_WRITE_BLOCK_BYTE,            // 21
-        ST_WRITE_BLOCK_WAIT             // 22
+        ST_WRITE_BLOCK_INIT,            // 19 - initialise write command
+        ST_WRITE_BLOCK_DATA,            // 20 - loop through all data bytes
+        ST_WRITE_BLOCK_BYTE,            // 21 - send one byte
+        ST_WRITE_BLOCK_WAIT             // 22 - wait until not busy
     } state_t;
 
     localparam int WRITE_DATA_SIZE = 515;  // 1 start + 512 data + 2 CRC
@@ -141,12 +167,13 @@ module sd_controller #(
     wire         sclk_negedge = ~sclk_sig & sclk_prev;
 
     logic [55:0] cmd_out = '1;
+    // at different times holds 8-bit data, 8-bit R1 response or 40-bit R7 response
     logic [39:0] recv_data = '0;
     assign readData = recv_data[7:0];    // one tick after MISO shifted in
 
 
     logic [7:0]  clkCount = '0;
-    logic        HighSpeed = 1'b0;      // flag to switch to 25 MHz operation and back
+    logic        HighSpeed = 1'b0;      // flag to switch to 6.25 MHz operation and back
 
     logic        block_read = 1'b0;
     logic        block_write = 1'b0;
@@ -168,7 +195,7 @@ module sd_controller #(
     logic [31:0] address = 32'h0000_0000;
     int unsigned led_on_count = 0;
 
-    // Clock enable divider (slow during init, full rate when HighSpeed=1)
+    // sdSCLK divider, from 50MHz clk: /256 = ~195kHz during init, /8 = 6.25MHz when HighSpeed=1
     always_ff @(posedge clk) begin
         clkCount <= clkCount + 8'd1;
         case (state)
@@ -197,9 +224,9 @@ module sd_controller #(
             end else begin          // -- SDHC card
                 // SDHC address is the 512 bytes block address. starts at bit 0
                 case (controlAddr)
-                    3'b010: address[7:0]   <= controlData;
-                    3'b011: address[15:8]  <= controlData;
-                    3'b100: address[23:16] <= controlData;
+                    3'b010: address[7:0]   <= controlData;    // 128 k
+                    3'b011: address[15:8]  <= controlData;    // 32 M
+                    3'b100: address[23:16] <= controlData;    // addresses up to 8 G
                     default: ;
                 endcase
             end
@@ -238,7 +265,7 @@ module sd_controller #(
                     sdCS         <= 1'b1;
                     cmd_out      <= '1;
                 end
-                ST_INIT: begin          // 1
+                ST_INIT: begin          // 1 - cs=1, send 80 clocks
                     if (sclk_negedge) begin
                         if (bit_counter == 0) state <= ST_CMD0;
                         else                  bit_counter <= bit_counter - 1;
@@ -248,7 +275,7 @@ module sd_controller #(
                     if (sclk_negedge) begin
                         sdCS        <= 1'b1;
                         bit_counter  <= 55;
-                        cmd_out <= 56'hff_40_00_00_00_00_95;
+                        cmd_out <= 56'hff_40_00_00_00_00_95;   // GO_IDLE_STATE here, Select SPI
                         return_state <= ST_CMD8;
                         state        <= ST_SEND_CMD;
                     end
@@ -257,7 +284,7 @@ module sd_controller #(
                     if (sclk_negedge) begin
                         sdCS        <= 1'b1;
                         bit_counter  <= 55;
-                        cmd_out <= 56'hff_48_00_00_01_aa_87;
+                        cmd_out <= 56'hff_48_00_00_01_aa_87;   // SEND_IF_COND
                         return_state <= ST_CMD55;
                         state        <= ST_SEND_REGREQ;
                     end
@@ -267,7 +294,7 @@ module sd_controller #(
                     if (sclk_negedge) begin
                         sdCS        <= 1'b1;
                         bit_counter  <= 55;
-                        cmd_out <= 56'hff_77_00_00_00_00_01;
+                        cmd_out <= 56'hff_77_00_00_00_00_01;   // APP_CMD
                         return_state <= ST_ACMD41;
                         state        <= ST_SEND_CMD;
                     end
@@ -276,7 +303,7 @@ module sd_controller #(
                     if (sclk_negedge) begin
                         sdCS        <= 1'b1;
                         bit_counter  <= 55;
-                        cmd_out <= 56'hff_69_40_00_00_00_77;
+                        cmd_out <= 56'hff_69_40_00_00_00_77;   // SD_SEND_OP_COND
                         return_state <= ST_POLL_CMD;
                         state        <= ST_SEND_CMD;
                     end
@@ -293,14 +320,14 @@ module sd_controller #(
                     if (sclk_negedge) begin
                         sdCS        <= 1'b1;
                         bit_counter  <= 55;
-                        cmd_out <= 56'hff_7a_00_00_00_00_fd;
+                        cmd_out <= 56'hff_7a_00_00_00_00_fd;   // READ_OCR
                         return_state <= ST_CARDSEL;
                         state        <= ST_SEND_REGREQ;
                     end
                 end
                 ST_CARDSEL: begin       // 8
                     if (sclk_negedge) begin
-                        if (recv_data[31] == 1'b0) state <= ST_CMD58;
+                        if (recv_data[31] == 1'b0) state <= ST_CMD58;   // power up not completed
                         else                       state <= ST_IDLE;
                     end
                 end
@@ -313,7 +340,7 @@ module sd_controller #(
                     if (sclk_negedge) begin
                         sdCS        <= 1'b1;
                         bit_counter  <= 55;
-                        cmd_out <= {8'hff, 8'h51, address, 8'hff};
+                        cmd_out <= {8'hff, 8'h51, address, 8'hff};  // CMD17 read single block
                         return_state <= ST_READ_BLOCK_WAIT;
                         state        <= ST_SEND_CMD;
                     end
@@ -336,7 +363,7 @@ module sd_controller #(
                         bit_counter  <= 7;
                         return_state <= ST_IDLE;
                         state        <= ST_RECEIVE_BYTE;
-                    end else begin
+                    end else begin      // next data byte, then crc byte 1 (both crc bytes ignored)
                         byte_counter <= byte_counter - 1;
                         bit_counter  <= 7;
                         return_state <= ST_READ_BLOCK_DATA;
@@ -346,7 +373,7 @@ module sd_controller #(
                 ST_SEND_CMD: begin      // 13
                     sdCS <= 1'b0;       // assert
                     if (sclk_negedge) begin
-                        if (bit_counter == 0) state <= ST_RECEIVE_BYTE_WAIT;
+                        if (bit_counter == 0) state <= ST_RECEIVE_BYTE_WAIT;    // command sent
                         else begin
                             bit_counter <= bit_counter - 1;
                             cmd_out <= {cmd_out[54:0], 1'b1};       // shift
@@ -357,7 +384,7 @@ module sd_controller #(
                 ST_SEND_REGREQ: begin
                     sdCS <= 1'b0;       // assert
                     if (sclk_negedge) begin
-                        if (bit_counter == 0) state <= ST_RECEIVE_OCR_WAIT;
+                        if (bit_counter == 0) state <= ST_RECEIVE_OCR_WAIT;     // command sent
                         else begin
                             bit_counter <= bit_counter - 1;
                             cmd_out <= {cmd_out[54:0], 1'b1};
@@ -367,9 +394,9 @@ module sd_controller #(
                 // 15
                 ST_RECEIVE_OCR_WAIT: begin
                     if (sclk_posedge) begin
-                        if (!sdMISO) begin
+                        if (!sdMISO) begin      // wait for zero bit
                             recv_data   <= '0;
-                            bit_counter <= 38;
+                            bit_counter <= 38;      // already read bit 39
                             state       <= ST_RECEIVE_BYTE;
                         end
                     end
@@ -377,7 +404,7 @@ module sd_controller #(
                 // 16
                 ST_RECEIVE_BYTE_WAIT: begin
                     if (sclk_posedge) begin     // was negedge sclk_sig
-                        if (!sdMISO) begin
+                        if (!sdMISO) begin      // wait for start bit
                             recv_data   <= '0;
 			        // data mode    - already read bits 7..4
 		                // command mode - already read bit 7 (start bit)
@@ -386,7 +413,7 @@ module sd_controller #(
                         end
                     end
                 end
-                // 17
+                // 17 - read 8-bit data or 8-bit R1 response or 40-bit R7 response
                 ST_RECEIVE_BYTE: begin
                     if (sclk_posedge) begin
                         recv_data <= {recv_data[38:0], sdMISO};
@@ -406,7 +433,7 @@ module sd_controller #(
                     if (sclk_negedge) begin
                         sdCS        <= 1'b1;
                         bit_counter  <= 55;
-                        cmd_out <= {8'hff, 8'h58, address, 8'hff};
+                        cmd_out <= {8'hff, 8'h58, address, 8'hff};  // CMD24 write single block
                         return_state <= ST_WRITE_BLOCK_INIT;
                         state        <= ST_SEND_CMD;
                     end
@@ -512,7 +539,7 @@ module sd_controller #(
         if (!n_reset) sdhc <= 1'b0;
         else begin
             if ((state == ST_CARDSEL) && (recv_data[31] == 1'b1))
-                sdhc <= recv_data[30];
+                sdhc <= recv_data[30];      // CCS bit
         end
     end
 

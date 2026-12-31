@@ -4,3 +4,36 @@ output_files/*
 .DS_Store
 **/pll_sim/*
 **/*.bak
+
+# Vivado generated files
+.Xil/
+vivado*.jou
+vivado*.log
+vivado*.str
+*.cache/
+*.hw/
+*.runs/
+*.sim/
+*.gen/
+*.ip_user_files/
+
+# Build output, card images and local working files
+/vivado.tcl
+/CPM-sd-image/build/
+/Z80_CPM_basmon/source/build/
+*.orig
+/CPM-sd-image/*.img
+/CPM-sd-image/BDOS.ASM
+/CPM-sd-image/CCP22.ASM
+/CPM-sd-image/bdos.asm
+/CPM-sd-image/ccp.asm
+/CPM-sd-image/dump.asm
+/CPM-sd-image/cbios128.hex
+/CPM-sd-image/ccp_bdos_cbios.hex
+/CPM-sd-image/dump.hex
+/CPM-sd-image/sd_track1.hex
+/CPM-sd-image/z80dos10.hex
+/ROMS/Z80/BASMON.mem
+/ROMS/Z80/SCMonitor-cpmboot.hex
+/ROMS/Z80/SCMonitor-cpmboot.mem
+/ROMS/Z80/intMon.mem
