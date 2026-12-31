@@ -204,11 +204,9 @@ wBrdWait2: IN	A,(SD_STATUS)
 		JR	Z,wBrdWait2
 
 		IN	A,(SD_DATA)
-
 		LD 	(HL),A
 		INC 	HL
-		dec 	b
-		JR 	NZ, wBrdByte
+		DJNZ 	wBrdByte
 
 		dec 	c
 		JR 	NZ,wBrd4secs
@@ -710,7 +708,6 @@ setLBAaddr:
 ;================================================================================================
 
 readhst:
-        PUSH    AF
         PUSH    BC
         PUSH    HL
 
@@ -741,43 +738,16 @@ rdWait2: IN      A,(SD_STATUS)
         BIT     6,A            ; Read byte waiting
         JR      Z,rdWait2
 
-        ; Add extra validation checks before each read
-        PUSH    BC            ; Save main counters
-        LD      B,2          ; Check status twice
-rdCheck2:
-        IN      A,(SD_STATUS)
-        BIT     6,A
-        JR      Z,rdCheck2
-        DJNZ    rdCheck2
-        POP     BC           ; Restore main counters
-
         IN      A,(SD_DATA)
-
-        ; Add small delay after read before store
-        PUSH    BC
-        LD      B,10
-rdDelay:
-        DJNZ    rdDelay
-        POP     BC
-
         LD      (HL),A
         INC     HL
-        dec     b
-        JR      NZ, rdByte
+        DJNZ    rdByte
+
         dec     c
         JR      NZ,rd4secs
 
-        ; Add final wait before returning
-        LD      B,0
-rdWaitFinal:
-        IN      A,(SD_STATUS)
-        BIT     7,A          ; Wait for ready status
-        JR      Z,rdWaitFinal
-        DJNZ    rdWaitFinal
-
         POP     HL
         POP     BC
-        POP     AF
 
         XOR     a
         ld      (erflag),a
@@ -786,10 +756,11 @@ rdWaitFinal:
 
 ;================================================================================================
 ; Write physical sector to host
+; we write into FIFO first, then signal that the block can be written
+; the write process is much faster than we can load the FIFO
 ;================================================================================================
 
 writehst:
-        PUSH    AF
         PUSH    BC
         PUSH    HL
 
@@ -799,9 +770,6 @@ wrWait1: IN      A,(SD_STATUS)
 
         CALL    setLBAaddr
         
-        LD      A,$01   ; 01 = Write block
-        OUT     (SD_CONTROL),A
-    
         LD      c,4
         LD      HL,hstbuf
 wr4secs:
@@ -809,39 +777,22 @@ wr4secs:
 wrByte:
     
 wrWait2: IN      A,(SD_STATUS)
-        BIT     5,A     ; Write buffer empty
+        BIT     7,A     ; Write buffer not full
         JR      Z,wrWait2
-
-        ; Add multiple status checks before proceeding with write
-        PUSH    BC      ; Save main counters
-        LD      B,3    ; Check status 3 times
-wrCheck:
-        IN      A,(SD_STATUS)
-        BIT     5,A
-        JR      Z,wrCheck
-        DJNZ    wrCheck
-        POP     BC      ; Restore main counters
 
         LD      A,(HL)
         OUT     (SD_DATA),A
         INC     HL
-        dec     b
-        JR      NZ,wrByte
+        DJNZ    wrByte
 
         dec     c
         JR      NZ,wr4secs
 
-        ; Add final wait before returning
-        LD      B,0
-wrWaitFinal:
-        IN      A,(SD_STATUS)
-        BIT     7,A           ; Wait for ready status
-        JR      Z,wrWaitFinal
-        DJNZ    wrWaitFinal
-
+        LD      A,$01   ; 01 = Write block
+        OUT     (SD_CONTROL),A
+    
         POP     HL
         POP     BC
-        POP     AF
         
         XOR     a
         ld      (erflag),a

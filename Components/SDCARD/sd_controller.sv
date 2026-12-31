@@ -79,20 +79,6 @@
 // https://www.sdcard.org/downloads/pls/
 // All you need is the "Part 1 Physical Layer Simplified Specification"
 
-// 0	sdSCLK (pin)	Actual clock reaching the Pmod
-// 1	sdMOSI (pin)	Outgoing commands/tokens
-// 2	sdMISO (pin)	Actual data coming back from the card
-// 3	sdCS (pin)	Chip-select framing / accidental deasserts
-// 5	rx_state_active	Confirms ST_RECEIVE_BYTE window
-// 6	rx_sample_tick (or bit_cnt==0)	Where sdMISO is sampled vs. sdSCLK edges
-// 8	host_read_sync2	Synchronized host-ack side of the handshake
-// 9	rx_ready (status[6])	Whether the Z80 can actually see each byte
-// 10	block_busy (status[5])	Shows if/when the sector aborts early
-// 11	n_IORQ	Bus I/O qualifiers
-// 12	n_RD	Z80 IN strobe
-// 13	sd_cs_port (88h–8Fh decode)	Distinguishes SDSTATUS vs SDDATA cycles
-// 14–15	state[1:0] or byte_cnt_lsb	Coarse FSM/sector-progress marker
-
 module sd_controller #(
     parameter int CLKEDGE_DIVIDER = 100  // 50MHz / 100 -> ~250kHz sdSCLK during init
 ) (
@@ -107,7 +93,6 @@ module sd_controller #(
     output logic       readPush,
     input  logic [7:0] writeData,
     output logic       writePop,
-    input  logic       writeStart,
     output logic       init_busy,
     output logic       block_busy,
     input  logic       n_reset,
@@ -115,6 +100,7 @@ module sd_controller #(
 
     output logic [4:0]   ad_state,
     output logic [5:0]  ad_bit_count,
+    output logic [7:0]  ad_data_sig,
     output logic       ad_byte_count_zero,
     output logic       driveLED
 );
@@ -174,6 +160,7 @@ module sd_controller #(
     logic        cmd_mode = 1'b1;
     logic        response_mode = 1'b1;
     logic [7:0]  data_sig = 8'h00;
+    assign       ad_data_sig = data_sig;
     logic [7:0]  din_latched = 8'h00;
 
     logic        sdhc = 1'b0;
@@ -243,9 +230,10 @@ module sd_controller #(
             recv_data    <= '0;
         end else begin
             case (state)
-                ST_RST: begin           // 0
+                // 0
+                ST_RST: begin
                     byte_counter <= 0;
-                    bit_counter  <= 160;
+                    bit_counter  <= 80;
                     state        <= ST_INIT;
                     sdCS         <= 1'b1;
                     cmd_out      <= '1;
@@ -319,7 +307,7 @@ module sd_controller #(
                 ST_IDLE: begin          // 9
                     sdCS <= 1'b1;
                     if (block_read)       state <= ST_READ_BLOCK_CMD;
-                    else if (writeStart)  state <= ST_WRITE_BLOCK_CMD;   // fifo signal
+                    else if (block_write) state <= ST_WRITE_BLOCK_CMD;   // fifo signal
                 end
                 ST_READ_BLOCK_CMD: begin    // 10 - CMD17
                     if (sclk_negedge) begin
@@ -330,9 +318,8 @@ module sd_controller #(
                         state        <= ST_SEND_CMD;
                     end
                 end
-                ST_READ_BLOCK_WAIT: begin       // 11
-                    // if ({recv_data[6:0], 1'b0} != 8'h00)
-                    //     state <= ST_IDLE;  // R1 check
+                // 11 -- wait until data token read (= 11111110)
+                ST_READ_BLOCK_WAIT: begin
                     if (sclk_posedge) begin
                         recv_data <= {recv_data[38:0], sdMISO};
                         if ({recv_data[6:0], sdMISO} == 8'hfe) begin
@@ -366,7 +353,8 @@ module sd_controller #(
                         end
                     end
                 end
-                ST_SEND_REGREQ: begin   // 14
+                // 14
+                ST_SEND_REGREQ: begin
                     sdCS <= 1'b0;       // assert
                     if (sclk_negedge) begin
                         if (bit_counter == 0) state <= ST_RECEIVE_OCR_WAIT;
@@ -376,7 +364,8 @@ module sd_controller #(
                         end
                     end
                 end
-                ST_RECEIVE_OCR_WAIT: begin  // 15
+                // 15
+                ST_RECEIVE_OCR_WAIT: begin
                     if (sclk_posedge) begin
                         if (!sdMISO) begin
                             recv_data   <= '0;
@@ -385,28 +374,34 @@ module sd_controller #(
                         end
                     end
                 end
-                ST_RECEIVE_BYTE_WAIT: begin     // 16
+                // 16
+                ST_RECEIVE_BYTE_WAIT: begin
                     if (sclk_posedge) begin     // was negedge sclk_sig
                         if (!sdMISO) begin
                             recv_data   <= '0;
+			        // data mode    - already read bits 7..4
+		                // command mode - already read bit 7 (start bit)
                             bit_counter <= (response_mode == 1'b0) ? 3 : 6;
                             state       <= ST_RECEIVE_BYTE;
                         end
                     end
                 end
-                ST_RECEIVE_BYTE: begin      // 17
-                if (sclk_posedge) begin
-                    recv_data <= {recv_data[38:0], sdMISO};
-                    if (bit_counter == 0) begin
-                        state <= return_state;
-                        // if real data received then flag it
-                        // (byte counter = 0 for both crc bytes)
-                        if ((return_state == ST_READ_BLOCK_DATA) && (byte_counter > 0))
-                            readPush <= 1'b1;
-                    end else
-                        bit_counter <= bit_counter - 1;
+                // 17
+                ST_RECEIVE_BYTE: begin
+                    if (sclk_posedge) begin
+                        recv_data <= {recv_data[38:0], sdMISO};
+                        if (bit_counter == 0) begin
+                            state <= return_state;
+                            // if real data received then flag it
+                            // (byte counter = 0 for both crc bytes)
+                            if ((return_state == ST_READ_BLOCK_DATA) &&
+                                (byte_counter > 0))
+                                readPush <= 1'b1;
+                        end else
+                            bit_counter <= bit_counter - 1;
+                    end
                 end
-            end
+                // 18
                 ST_WRITE_BLOCK_CMD: begin
                     if (sclk_negedge) begin
                         sdCS        <= 1'b1;
@@ -416,10 +411,14 @@ module sd_controller #(
                         state        <= ST_SEND_CMD;
                     end
                 end
+                // 19
                 ST_WRITE_BLOCK_INIT: begin
-                    byte_counter <= WRITE_DATA_SIZE;
-                    state        <= ST_WRITE_BLOCK_DATA;
+                    if (sclk_negedge) begin
+                        byte_counter <= WRITE_DATA_SIZE;
+                        state        <= ST_WRITE_BLOCK_DATA;
+                    end
                 end
+                // 20
                 ST_WRITE_BLOCK_DATA: begin
                     if (byte_counter == 0) begin
                         return_state <= ST_WRITE_BLOCK_WAIT;
@@ -430,16 +429,18 @@ module sd_controller #(
                         state        <= ST_WRITE_BLOCK_BYTE;
                     end
                 end
+                // 21
                 ST_WRITE_BLOCK_BYTE: begin
-                    if (sclk_negedge) begin
+                    if (sclk_posedge) begin
                         if (bit_counter == 0)
                             state <= ST_WRITE_BLOCK_DATA;
                         else
                             bit_counter <= bit_counter - 1;
                     end
                 end
+                // 22
                 ST_WRITE_BLOCK_WAIT: begin
-                    if (sclk_negedge) begin
+                    if (sclk_posedge) begin
                         if (sdMISO) state <= ST_IDLE;
                     end
                 end
@@ -454,25 +455,20 @@ module sd_controller #(
         else if (state == ST_IDLE) HighSpeed <= 1'b1;
     end
 
-    // 8. cmd_mode
+    // 8. cmd_mode, response_mode
     always_ff @(posedge clk or negedge n_reset) begin
-        if (!n_reset) cmd_mode <= 1'b1;
-        else if (sclk_posedge) begin
+        if (!n_reset) begin
+            cmd_mode <= 1'b1;
+            response_mode <= 1'b1;
+        end else begin
             case (state)
-                ST_RST, ST_IDLE, ST_WRITE_BLOCK_CMD, ST_WRITE_BLOCK_WAIT: cmd_mode <= 1'b1;
-                ST_WRITE_BLOCK_INIT:                                       cmd_mode <= 1'b0;
-                default: ;
-            endcase
-        end
-    end
-
-    // 9. response_mode
-    always_ff @(posedge clk or negedge n_reset) begin
-        if (!n_reset) response_mode <= 1'b1;
-        else if (sclk_posedge) begin
-            case (state)
-                ST_RST, ST_IDLE, ST_WRITE_BLOCK_WAIT: response_mode <= 1'b1;
-                ST_WRITE_BLOCK_DATA:                  response_mode <= 1'b0;
+                ST_RST, ST_IDLE, ST_WRITE_BLOCK_WAIT: begin
+                    cmd_mode <= 1'b1;       // 0=data, 1=command
+                    response_mode <= 1'b1;  // 0=data, 1=command
+                end
+                ST_WRITE_BLOCK_CMD:     cmd_mode <= 1'b1;
+                ST_WRITE_BLOCK_INIT:    cmd_mode <= 1'b0;
+                ST_WRITE_BLOCK_DATA:    response_mode <= 1'b0;
                 default: ;
             endcase
         end
@@ -527,25 +523,19 @@ module sd_controller #(
             case (state)
                 ST_IDLE: data_sig <= '1;
                 ST_WRITE_BLOCK_DATA: begin
-                    writePop <= 0;
-                    if (sclk_negedge) begin
-                        if ( (byte_counter == 2) || (byte_counter == 1))
-                            data_sig <= 8'hff;
-                        else if (byte_counter == WRITE_DATA_SIZE)
-                            data_sig <= 8'hfe;
-                        else  begin
-                            data_sig <= writeData;
-                        end
+                    if ( (byte_counter == 2) || (byte_counter == 1))
+                        data_sig <= 8'hff;      // two bogus CRC
+                    else if (byte_counter == WRITE_DATA_SIZE)
+                        data_sig <= 8'hfe;      // start byte, single block
+                    else begin
+                        data_sig <= writeData;
+                        writePop <= 1; // going to ST_WRITE_BLOCK_BYTE
                     end
                 end
                 ST_WRITE_BLOCK_BYTE: begin
-                    if (sclk_negedge) begin
-                        data_sig <= {data_sig[6:0], 1'b1};
-                        if ((byte_counter > 0) &&
-                            (bit_counter == 0))     // going to ST_WRITE_BLOCK_DATA
-                            writePop <= 1;
-                        end
-                    end
+                    writePop <= 0;
+                    if (sclk_negedge) data_sig <= {data_sig[6:0], 1'b1};
+                end
                 default: ;
             endcase
         end

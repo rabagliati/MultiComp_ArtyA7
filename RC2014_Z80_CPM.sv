@@ -261,8 +261,9 @@ module MicrocomputerZ80CPM #(
         .n_dcd   (1'b0)
     );
 
-    logic [4:0]   ad_state;
+    logic [4:0]  ad_state;
     logic [5:0]  ad_bit_count;
+    logic [7:0]  ad_data_sig;
     logic [3:0]  ad_byte_count;
     logic        ad_byte_count_zero;
 
@@ -293,23 +294,31 @@ module MicrocomputerZ80CPM #(
                            is_rst_any
                        );
 
-    // assign address[15:2] = cpuAddress[15:2];
-    // assign address[1] = n_RomActive;
-    // assign address[0]    = is_flow_opc;
+    // monitor mux
+    always_comb begin
+        if (sw[0]) begin
+            address[15:1] = cpuAddress[15:1];
+            address[0]    = is_flow_opc;
+        end else begin
+            // address[7:0] = rdFifoOut;
+            // address[8] = n_interface1CS;
+            // address[9] = n_interface2CS;
+            // address[10] = ad_byte_count_zero;
+            address[4:0] = ad_state;
+            address[5] =  wrFifoEmpty;
+            address[6] =  wrFifoHalf;
+            address[7] =  wrFifoPush;
 
-    // assign address[7:0] = rdFifoOut;
-    // assign address[8] = n_interface1CS;
-    // assign address[9] = n_interface2CS;
-    // assign address[10] = ad_byte_count_zero;
-
-    assign address[8]    = is_flow_opc;
-    assign address[9] =  ad_byte_count_zero;
-    assign address[10] = rdFifoPop;
-    assign address[11] = rdFifoEmpty;
-    assign address[12] = sdCS;
-    assign address[13] = sdSCLK;
-    assign address[14] = sdMOSI;
-    assign address[15] = sdMISO;
+            address[11:8] = wrFifoOut[3:0];
+            // address[9] =  ad_byte_count_zero;
+            // address[10] = ad_data_sig[6];
+            // address[11] = ad_data_sig[7];
+            address[12] = sdCS;
+            address[13] = sdSCLK;
+            address[14] = sdMOSI;
+            address[15] = sdMISO;
+        end
+    end
 
     // assign address[10] = cpuAddress[0];
     // assign address[12] = uart_rx;
@@ -318,10 +327,6 @@ module MicrocomputerZ80CPM #(
     // assign address[15] = uart2_tx;
 
     // assign address[7:0] = fifoOut;
-    assign address[4:0] = ad_state;
-    assign address[5] =  wrFifoEmpty;
-    assign address[6] =  wrFifoHalf;
-    assign address[7] =  wrFifoPush;
     // assign address[8] = ~n_sdCard_fifo;
     // assign address[9] = fifoPush;
 
@@ -339,7 +344,6 @@ module MicrocomputerZ80CPM #(
 
         .writeData      (wrFifoOut),        // input
         .writePop       (wrFifoPop),      // output
-        .writeStart     (wrFifoHalf),       // input
 
         .init_busy,                        // output
         .block_busy,                       // output
@@ -347,6 +351,7 @@ module MicrocomputerZ80CPM #(
         .clk,                               // input
         .ad_state,
         .ad_bit_count,
+        .ad_data_sig,
         .ad_byte_count_zero
         // .driveLED (led[3])
     );
@@ -415,7 +420,7 @@ module MicrocomputerZ80CPM #(
 
     queue #(
         .DWIDTH(8),
-        .AWIDTH(9)
+        .AWIDTH(10)
     ) _sdWrFifo (
         .clk        (clk),
         .read_cmd   (wrFifoPop),              // input
