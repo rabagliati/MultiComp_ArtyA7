@@ -174,6 +174,8 @@ wboot:
 
 		LD	B,11 ; Number of sectors to reload
 
+		CALL	sdIdle		; a write may still be in progress
+
 		LD	A,0
 		LD	(hstsec),A
 		OUT	(SD_LBA2),A
@@ -183,10 +185,8 @@ wboot:
 
 wbRdAllSecs:
 
-wBrdWait1: IN	A,(SD_STATUS)
-                BIT     7,A
-		JR	Z,wBrdWait1
-		
+		CALL	sdIdle		; previous sector finished
+
 		LD	A,(hstsec)
 		OUT	(SD_LBA0),A
 		
@@ -704,6 +704,19 @@ setLBAaddr:
 		RET
 		
 ;================================================================================================
+; Wait until the SD controller is idle: block busy (b5) and init busy (b4) both clear.
+; Must be called before changing the LBA registers or issuing a command. Status b7 only means
+; the write FIFO is not full, so it can not be used for this.
+; Destroys A
+;================================================================================================
+
+sdIdle:
+        IN      A,(SD_STATUS)
+        AND     030H
+        JR      NZ,sdIdle
+        RET
+
+;================================================================================================
 ; Read physical sector from host
 ;================================================================================================
 
@@ -711,18 +724,7 @@ readhst:
         PUSH    BC
         PUSH    HL
 
-rdWait1: IN      A,(SD_STATUS)
-        BIT     7,A            ; Check for ready status
-        JR      Z,rdWait1
-
-        ; Add multiple status checks before starting read
-        LD      B,3            ; Check status 3 times
-rdCheck1:
-        IN      A,(SD_STATUS)
-        BIT     7,A
-        JR      Z,rdCheck1
-        DJNZ    rdCheck1
-        
+        CALL    sdIdle         ; previous command must finish first
         CALL    setLBAaddr
         
         LD      A,$00          ; 00 = Read block
@@ -764,10 +766,7 @@ writehst:
         PUSH    BC
         PUSH    HL
 
-wrWait1: IN      A,(SD_STATUS)
-        BIT     7,A
-        JR      Z,wrWait1
-
+        CALL    sdIdle         ; previous command must finish first
         CALL    setLBAaddr
         
         LD      c,4
