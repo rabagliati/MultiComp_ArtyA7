@@ -211,7 +211,10 @@ module sd_controller #(
 
     logic        sdhc = 1'b0;
 
-    logic [31:0] address = 32'h0000_0000;
+    logic [23:0] lba = '0;              // block number
+    // SDHC cards are addressed by block, SDSC cards by byte (512 bytes per block).
+    // Formed when used, so nothing is left over if the type of card changes
+    wire [31:0]  address = sdhc ? {8'h00, lba} : {lba[22:0], 9'h000};
     int unsigned led_on_count = 0;
 
     logic [9:0]  write_remaining = '0;  // bytes of this block still in the write FIFO
@@ -248,25 +251,14 @@ module sd_controller #(
 
 
     // Address registers (SDLBA0..SDLBA2)
-    // sdsc address 0..8 (first 9 bits) always zero because each sector is 512 bytes
     always_ff @(posedge clk) begin
         if (controlWr) begin
-            if (!sdhc) begin        // SDSC card
-                case (controlAddr)
-                    3'b010: address[16:9]  <= controlData;
-                    3'b011: address[24:17] <= controlData;
-                    3'b100: address[31:25] <= controlData[6:0];
-                    default: ;
-                endcase
-            end else begin          // -- SDHC card
-                // SDHC address is the 512 bytes block address. starts at bit 0
-                case (controlAddr)
-                    3'b010: address[7:0]   <= controlData;    // 128 k
-                    3'b011: address[15:8]  <= controlData;    // 32 M
-                    3'b100: address[23:16] <= controlData;    // addresses up to 8 G
-                    default: ;
-                endcase
-            end
+            case (controlAddr)
+                3'b010: lba[7:0]   <= controlData;      // 128 k
+                3'b011: lba[15:8]  <= controlData;      // 32 M
+                3'b100: lba[23:16] <= controlData;      // addresses up to 8 G
+                default: ;
+            endcase
         end
     end
 
