@@ -62,8 +62,9 @@
 //    b6     Read FIFO not empty: a read data byte is available
 //    b5     Block Busy
 //    b4     Init Busy
-//    b3     Unused. Read 0
-//    b2     Unused. Read 0
+//    b3     Command Error: the last read or write failed. Cleared when the next command starts
+//    b2     Init Error: the card did not initialise (no card?). The controller keeps retrying, with
+//           b4 set, and clears this when a card initialises
 //    b1     Unused. Read 0
 //    b0     Unused. Read 0
 //
@@ -80,7 +81,7 @@
 // Write SDLBA0, SDLBA1 SDLBA2 to select block index to read from
 // Write 0 to SDCONTROL to issue read command
 // Loop 512 times:
-//     Wait until SDSTATUS b6 is 1 (read byte ready)
+//     Wait until SDSTATUS b6 is 1 (read byte ready), or b3 is 1 (read failed, no data will come)
 //     Read byte from SDDATA
 // The card is not paused if the read FIFO fills, so start reading promptly.
 //
@@ -92,11 +93,18 @@
 //     Write byte to SDDATA
 // Write 1 to SDCONTROL to issue write command
 // All 512 bytes must be in the FIFO first: the controller does not wait for data.
+// Wait until SDSTATUS b5 is 0, then b3 is 1 if the write failed
 //
 // Never change SDLBA or write SDCONTROL while b5 or b4 is 1. The command would be queued, and
 // could then use the wrong block address, or be lost.
 //
-// Card errors are not detected or reported, and there is no timeout.
+// While waiting for b5 and b4 to clear, give up if b2 is 1: there is no usable card, and commands
+// are ignored.
+//
+// Errors detected: command rejected (R1), read error token, data response other than "accepted",
+// write errors reported by SEND_STATUS (CMD13) after programming, and timeouts. After a timeout, or
+// if the card says it is in the idle state, the card is initialised again. Unsent data from a
+// failed write is discarded from the write FIFO. The CRC of read data is not checked.
 //
 // At HW level each data transfer is 515 bytes: a start byte, 512 data bytes,
 // 2 CRC bytes. CRC need not be valid in SPI mode, *except* for CMD0.
@@ -106,7 +114,12 @@
 // All you need is the "Part 1 Physical Layer Simplified Specification"
 
 module sd_controller #(
-    parameter int CLKEDGE_DIVIDER = 100  // not used: see clock divider below
+    parameter int CLKEDGE_DIVIDER = 100, // not used: see clock divider below
+    parameter int CLKS_PER_MS     = 50_000, // 50MHz clk
+    // Physical Layer spec 4.6.2: read at least 100ms, write more than 500ms
+    parameter int READ_TIMEOUT_MS  = 200,
+    parameter int WRITE_TIMEOUT_MS = 1000,
+    parameter int INIT_TIMEOUT_MS  = 1500   // card may take 1s to complete ACMD41
 ) (
     output logic       sdCS,
     output logic       sdMOSI,
@@ -121,6 +134,8 @@ module sd_controller #(
     output logic       writePop,
     output logic       init_busy,
     output logic       block_busy,
+    output logic       cmd_error,       // last read or write failed
+    output logic       init_error,      // card did not initialise, still retrying
     input  logic       n_reset,
     input  logic       clk,
 
@@ -154,7 +169,11 @@ module sd_controller #(
         ST_WRITE_BLOCK_INIT,            // 19 - initialise write command
         ST_WRITE_BLOCK_DATA,            // 20 - loop through all data bytes
         ST_WRITE_BLOCK_BYTE,            // 21 - send one byte
-        ST_WRITE_BLOCK_WAIT             // 22 - wait until not busy
+        ST_WRITE_BLOCK_WAIT,            // 22 - wait until not busy
+        ST_WRITE_STATUS_CMD,            // 23 - ask card if programming succeeded
+        ST_WRITE_STATUS_R2,             // 24 - get second byte of R2 response
+        ST_WRITE_STATUS_CHECK,          // 25
+        ST_ERROR                        // 26 - discard unsent write data
     } state_t;
 
     localparam int WRITE_DATA_SIZE = 515;  // 1 start + 512 data + 2 CRC
@@ -194,6 +213,24 @@ module sd_controller #(
 
     logic [31:0] address = 32'h0000_0000;
     int unsigned led_on_count = 0;
+
+    logic [9:0]  write_remaining = '0;  // bytes of this block still in the write FIFO
+    logic        writing = 1'b0;        // current command is a write
+
+    // Watchdog: time spent on the current command, or on this attempt to initialise.
+    // Restarted by each data byte, as only waiting for the card can stall.
+    int unsigned timer = 0;
+    wire         timer_run = !(state inside {ST_RST, ST_IDLE, ST_ERROR,
+                                             ST_READ_BLOCK_DATA, ST_WRITE_BLOCK_DATA});
+    wire [31:0]  time_limit = init_busy ? INIT_TIMEOUT_MS  * CLKS_PER_MS :
+                              writing   ? WRITE_TIMEOUT_MS * CLKS_PER_MS :
+                                          READ_TIMEOUT_MS  * CLKS_PER_MS;
+    wire         timed_out = timer_run && (timer >= time_limit);
+
+    always_ff @(posedge clk) begin
+        if (!n_reset || !timer_run) timer <= 0;
+        else                        timer <= timer + 1;
+    end
 
     // sdSCLK divider, from 50MHz clk: /256 = ~195kHz during init, /8 = 6.25MHz when HighSpeed=1
     always_ff @(posedge clk) begin
@@ -255,7 +292,18 @@ module sd_controller #(
             byte_counter <= 0;
             bit_counter  <= 0;
             recv_data    <= '0;
+            readPush     <= 1'b0;
+            cmd_error    <= 1'b0;
+            init_error   <= 1'b0;
+            write_remaining <= '0;
+        end else if (timed_out) begin
+            if (init_busy) init_error <= 1'b1;
+            else           cmd_error  <= 1'b1;
+            readPush     <= 1'b0;
+            return_state <= ST_RST;     // initialise the card again
+            state        <= ST_ERROR;
         end else begin
+            readPush <= 1'b0;           // single-cycle pulse
             case (state)
                 // 0
                 ST_RST: begin
@@ -333,10 +381,13 @@ module sd_controller #(
                 end
                 ST_IDLE: begin          // 9
                     sdCS <= 1'b1;
+                    init_error <= 1'b0;
+                    if (block_read || block_write) cmd_error <= 1'b0;
                     if (block_read)       state <= ST_READ_BLOCK_CMD;
                     else if (block_write) state <= ST_WRITE_BLOCK_CMD;   // fifo signal
                 end
                 ST_READ_BLOCK_CMD: begin    // 10 - CMD17
+                    writing <= 1'b0;
                     if (sclk_negedge) begin
                         sdCS        <= 1'b1;
                         bit_counter  <= 55;
@@ -346,19 +397,28 @@ module sd_controller #(
                     end
                 end
                 // 11 -- wait until data token read (= 11111110)
+                // Tokens are byte aligned with R1. This matters: an error token (0000xxxx)
+                // following ff would look like a data token if alignment was ignored
                 ST_READ_BLOCK_WAIT: begin
                     if (sclk_posedge) begin
                         recv_data <= {recv_data[38:0], sdMISO};
-                        if ({recv_data[6:0], sdMISO} == 8'hfe) begin
-                            byte_counter <= 512;
-                            bit_counter  <= 7;
-                            return_state <= ST_READ_BLOCK_DATA;
-                            state        <= ST_RECEIVE_BYTE;
+                        if (bit_counter != 0)
+                            bit_counter <= bit_counter - 1;
+                        else begin
+                            bit_counter <= 7;
+                            if ({recv_data[6:0], sdMISO} == 8'hfe) begin
+                                byte_counter <= 512;
+                                return_state <= ST_READ_BLOCK_DATA;
+                                state        <= ST_RECEIVE_BYTE;
+                            end else if ({recv_data[6:0], sdMISO} != 8'hff) begin
+                                cmd_error    <= 1'b1;       // data error token
+                                return_state <= ST_IDLE;
+                                state        <= ST_ERROR;
+                            end
                         end
                     end
-                end 
+                end
                 ST_READ_BLOCK_DATA: begin       // 12
-                    readPush <= 0;
                     if (byte_counter == 0) begin    // crc byte 2
                         bit_counter  <= 7;
                         return_state <= ST_IDLE;
@@ -404,7 +464,10 @@ module sd_controller #(
                 // 16
                 ST_RECEIVE_BYTE_WAIT: begin
                     if (sclk_posedge) begin     // was negedge sclk_sig
-                        if (!sdMISO) begin      // wait for start bit
+                        // the first 3 bits of a data response are undefined, skip them
+                        if (bit_counter != 0)
+                            bit_counter <= bit_counter - 1;
+                        else if (!sdMISO) begin     // wait for start bit
                             recv_data   <= '0;
 			        // data mode    - already read bits 7..4
 		                // command mode - already read bit 7 (start bit)
@@ -418,7 +481,22 @@ module sd_controller #(
                     if (sclk_posedge) begin
                         recv_data <= {recv_data[38:0], sdMISO};
                         if (bit_counter == 0) begin
+                            bit_counter <= 7;       // ready for another byte
                             state <= return_state;
+                            // R1 to a read, write or status command: any bit set is an error.
+                            // b0 means the card has been reset, so must be initialised again
+                            if ((return_state inside {ST_READ_BLOCK_WAIT, ST_WRITE_BLOCK_INIT,
+                                                      ST_WRITE_STATUS_R2}) &&
+                                ({recv_data[5:0], sdMISO} != 7'h00)) begin
+                                cmd_error    <= 1'b1;
+                                return_state <= sdMISO ? ST_RST : ST_IDLE;
+                                state        <= ST_ERROR;
+                            end
+                            // data response 0sss1: 010 is accepted. If not, the card may still
+                            // be busy, so carry on and wait for it
+                            if ((return_state == ST_WRITE_BLOCK_WAIT) &&
+                                ({recv_data[2:0], sdMISO} != 4'b0101))
+                                cmd_error <= 1'b1;
                             // if real data received then flag it
                             // (byte counter = 0 for both crc bytes)
                             if ((return_state == ST_READ_BLOCK_DATA) &&
@@ -430,6 +508,8 @@ module sd_controller #(
                 end
                 // 18
                 ST_WRITE_BLOCK_CMD: begin
+                    writing         <= 1'b1;
+                    write_remaining <= 10'd512;
                     if (sclk_negedge) begin
                         sdCS        <= 1'b1;
                         bit_counter  <= 55;
@@ -447,7 +527,10 @@ module sd_controller #(
                 end
                 // 20
                 ST_WRITE_BLOCK_DATA: begin
+                    if ((byte_counter > 2) && (byte_counter != WRITE_DATA_SIZE))
+                        write_remaining <= write_remaining - 1;     // with writePop
                     if (byte_counter == 0) begin
+                        bit_counter  <= 3;      // undefined bits in data response
                         return_state <= ST_WRITE_BLOCK_WAIT;
                         state        <= ST_RECEIVE_BYTE_WAIT;
                     end else begin
@@ -468,8 +551,42 @@ module sd_controller #(
                 // 22
                 ST_WRITE_BLOCK_WAIT: begin
                     if (sclk_posedge) begin
-                        if (sdMISO) state <= ST_IDLE;
+                        if (sdMISO) begin
+                            sdCS        <= 1'b1;
+                            bit_counter <= 8;
+                            state       <= ST_WRITE_STATUS_CMD;
+                        end
                     end
+                end
+                // 23 - CMD13, after 8 clocks with cs=1 so the card is byte aligned again
+                ST_WRITE_STATUS_CMD: begin
+                    if (sclk_negedge) begin
+                        if (bit_counter != 0)
+                            bit_counter <= bit_counter - 1;
+                        else begin
+                            bit_counter  <= 55;
+                            cmd_out <= 56'hff_4d_00_00_00_00_0d;   // SEND_STATUS
+                            return_state <= ST_WRITE_STATUS_R2;
+                            state        <= ST_SEND_CMD;
+                        end
+                    end
+                end
+                // 24 - R1 was good
+                ST_WRITE_STATUS_R2: begin
+                    bit_counter  <= 7;
+                    return_state <= ST_WRITE_STATUS_CHECK;
+                    state        <= ST_RECEIVE_BYTE;
+                end
+                // 25
+                ST_WRITE_STATUS_CHECK: begin
+                    if (recv_data[7:0] != 8'h00) cmd_error <= 1'b1;
+                    state <= ST_IDLE;
+                end
+                // 26 - then go to return_state
+                ST_ERROR: begin
+                    sdCS <= 1'b1;
+                    if (write_remaining == 0) state <= return_state;
+                    else                      write_remaining <= write_remaining - 1;
                 end
                 default: state <= ST_IDLE;
             endcase
@@ -479,6 +596,7 @@ module sd_controller #(
     // 4. HighSpeed
     always_ff @(posedge clk or negedge n_reset) begin
         if (!n_reset)         HighSpeed <= 1'b0;
+        else if (state == ST_RST)  HighSpeed <= 1'b0;
         else if (state == ST_IDLE) HighSpeed <= 1'b1;
     end
 
@@ -515,7 +633,7 @@ module sd_controller #(
         if (!n_reset) block_busy <= 1'b0;
         else begin
             case (state)
-                ST_IDLE:                                   block_busy <= 1'b0;
+                ST_IDLE, ST_RST:                           block_busy <= 1'b0;
                 ST_READ_BLOCK_CMD, ST_WRITE_BLOCK_CMD:     block_busy <= 1'b1;
                 default: ;
             endcase
@@ -545,8 +663,10 @@ module sd_controller #(
 
     // 15. data_sig
     always_ff @(posedge clk or negedge n_reset) begin
-        if (!n_reset) data_sig <= '1;
-        else begin
+        if (!n_reset) begin
+            data_sig <= '1;
+            writePop <= 1'b0;
+        end else begin
             writePop <= 1'b0;       // single-cycle pulse
             case (state)
                 ST_IDLE: data_sig <= '1;
@@ -563,6 +683,7 @@ module sd_controller #(
                 ST_WRITE_BLOCK_BYTE: begin
                     if (sclk_negedge) data_sig <= {data_sig[6:0], 1'b1};
                 end
+                ST_ERROR: if (write_remaining != 0) writePop <= 1;  // discard
                 default: ;
             endcase
         end

@@ -175,6 +175,7 @@ wboot:
 		LD	B,11 ; Number of sectors to reload
 
 		CALL	sdIdle		; a write may still be in progress
+		JP	NZ,wbError
 
 		LD	A,0
 		LD	(hstsec),A
@@ -186,6 +187,7 @@ wboot:
 wbRdAllSecs:
 
 		CALL	sdIdle		; previous sector finished
+		JP	NZ,wbError
 
 		LD	A,(hstsec)
 		OUT	(SD_LBA0),A
@@ -201,9 +203,12 @@ wBrdByte:
 
 wBrdWait2: IN	A,(SD_STATUS)
                 BIT     6,A	; Read byte waiting
+		JR	NZ,wBrdReady
+                BIT     3,A	; Read failed
 		JR	Z,wBrdWait2
+		JP	wbError
 
-		IN	A,(SD_DATA)
+wBrdReady:	IN	A,(SD_DATA)
 		LD 	(HL),A
 		INC 	HL
 		DJNZ 	wBrdByte
@@ -218,6 +223,17 @@ wBrdWait2: IN	A,(SD_STATUS)
 		POP BC
 
 		DJNZ	wbRdAllSecs
+		JR	gocpm
+
+; CP/M could not be reloaded. Only the BIOS is certain to be intact, so stay here
+wbError:
+		CALL	printInline
+		.DB CR,LF
+		.DB "SD card error. Press a key to retry"
+		.DB CR,LF,0
+		CALL	conin
+		JP	wboot
+
 ;================================================================================================
 ; Common code for cold and warm boot
 ;================================================================================================
@@ -573,6 +589,14 @@ filhst:
 		xor	a		;0 to accum
 		ld	(hstwrt),a		;no pending write
 ;
+;		if the read failed the buffer is not valid, so do not use it, or put data
+;		in it that would later be written back with the rubbish around it
+		ld	a,(hstact)		;cleared if read failed
+		or	a
+		jr	nz,match
+		ld	a,(erflag)
+		ret
+;
 match:
 		;copy data to or from buffer
 		ld	a,(seksec)		;mask buffer number
@@ -707,17 +731,23 @@ setLBAaddr:
 ; Wait until the SD controller is idle: block busy (b5) and init busy (b4) both clear.
 ; Must be called before changing the LBA registers or issuing a command. Status b7 only means
 ; the write FIFO is not full, so it can not be used for this.
+; Returns Z if idle, NZ if there is no usable card (b2). Commands would be ignored in that case.
+; There are no timeouts in the BIOS, the controller always ends a command, or sets an error bit.
 ; Destroys A
 ;================================================================================================
 
 sdIdle:
         IN      A,(SD_STATUS)
+        BIT     2,A            ; Card did not initialise
+        RET     NZ
         AND     030H
         JR      NZ,sdIdle
         RET
 
 ;================================================================================================
 ; Read physical sector from host
+; On error, sets erflag and marks the host buffer as not valid. erflag is not cleared on success,
+; rwoper does that, otherwise an error from writehst just before this would be lost
 ;================================================================================================
 
 readhst:
@@ -725,6 +755,7 @@ readhst:
         PUSH    HL
 
         CALL    sdIdle         ; previous command must finish first
+        JR      NZ,rdError
         CALL    setLBAaddr
         
         LD      A,$00          ; 00 = Read block
@@ -738,8 +769,18 @@ rdByte:
 
 rdWait2: IN      A,(SD_STATUS)
         BIT     6,A            ; Read byte waiting
+        JR      NZ,rdReady
+        BIT     3,A            ; Read failed, no data will come
         JR      Z,rdWait2
 
+rdError:
+        XOR     A
+        LD      (hstact),A     ; host buffer is not valid
+        INC     A
+        LD      (erflag),A
+        JR      rdDone
+
+rdReady:
         IN      A,(SD_DATA)
         LD      (HL),A
         INC     HL
@@ -748,11 +789,9 @@ rdWait2: IN      A,(SD_STATUS)
         dec     c
         JR      NZ,rd4secs
 
+rdDone:
         POP     HL
         POP     BC
-
-        XOR     a
-        ld      (erflag),a
         RET
 
 
@@ -760,6 +799,8 @@ rdWait2: IN      A,(SD_STATUS)
 ; Write physical sector to host
 ; we write into FIFO first, then signal that the block can be written
 ; the write process is much faster than we can load the FIFO
+; Waits for the card to finish, so that an error is reported for the right write.
+; On error, sets erflag. It is not cleared on success, see readhst
 ;================================================================================================
 
 writehst:
@@ -767,6 +808,7 @@ writehst:
         PUSH    HL
 
         CALL    sdIdle         ; previous command must finish first
+        JR      NZ,wrError
         CALL    setLBAaddr
         
         LD      c,4
@@ -789,12 +831,20 @@ wrWait2: IN      A,(SD_STATUS)
 
         LD      A,$01   ; 01 = Write block
         OUT     (SD_CONTROL),A
-    
+
+wrWait3: IN      A,(SD_STATUS)
+        BIT     5,A     ; Block busy
+        JR      NZ,wrWait3
+        BIT     3,A     ; Write failed
+        JR      Z,wrDone
+
+wrError:
+        LD      A,1
+        LD      (erflag),A
+
+wrDone:
         POP     HL
         POP     BC
-        
-        XOR     a
-        ld      (erflag),a
         RET
 
 ;================================================================================================

@@ -105,6 +105,8 @@ module MicrocomputerZ80CPM #(
     logic        sdCard_wr;
     logic        init_busy;
     logic        block_busy;
+    logic        sd_cmd_error;
+    logic        sd_init_error;
 
     logic [15:0] serialClkCount = 16'h0000;
     logic [5:0]  cpuClkCount    = 6'd0;
@@ -347,6 +349,8 @@ module MicrocomputerZ80CPM #(
 
         .init_busy,                        // output
         .block_busy,                       // output
+        .cmd_error      (sd_cmd_error),    // output
+        .init_error     (sd_init_error),   // output
         .n_reset        (reset_n_internal), // input
         .clk,                               // input
         .ad_state,
@@ -439,7 +443,7 @@ module MicrocomputerZ80CPM #(
         else if (!n_interface2CS) cpuDataIn = interface2DataOut;
         else if (!n_switchesCS)   cpuDataIn = switchesDataOut;
         else if (!n_sdCard_rd)    cpuDataIn = rdFifoOut;
-        else if (!n_sdCard_st)    cpuDataIn = { ~wrFifoFull, !rdFifoEmpty, block_busy, init_busy, 4'b0000 } ;
+        else if (!n_sdCard_st)    cpuDataIn = { ~wrFifoFull, !rdFifoEmpty, block_busy, init_busy, sd_cmd_error, sd_init_error, 2'b00 } ;
         else if (!n_basRomCS)     cpuDataIn = basRomData;
         else if (!n_internalRam1CS) cpuDataIn = internalRam1DataOut;
         else                      cpuDataIn = 8'hFF;
