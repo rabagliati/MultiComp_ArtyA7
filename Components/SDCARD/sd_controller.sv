@@ -431,7 +431,7 @@ module sd_controller #(
                 end
                 // 21
                 ST_WRITE_BLOCK_BYTE: begin
-                    if (sclk_posedge) begin
+                    if (sclk_negedge) begin     // card has sampled the last bit
                         if (bit_counter == 0)
                             state <= ST_WRITE_BLOCK_DATA;
                         else
@@ -520,11 +520,12 @@ module sd_controller #(
     always_ff @(posedge clk or negedge n_reset) begin
         if (!n_reset) data_sig <= '1;
         else begin
+            writePop <= 1'b0;       // single-cycle pulse
             case (state)
                 ST_IDLE: data_sig <= '1;
                 ST_WRITE_BLOCK_DATA: begin
-                    if ( (byte_counter == 2) || (byte_counter == 1))
-                        data_sig <= 8'hff;      // two bogus CRC
+                    if (byte_counter <= 2)
+                        data_sig <= 8'hff;      // two bogus CRC, then idle high
                     else if (byte_counter == WRITE_DATA_SIZE)
                         data_sig <= 8'hfe;      // start byte, single block
                     else begin
@@ -533,7 +534,6 @@ module sd_controller #(
                     end
                 end
                 ST_WRITE_BLOCK_BYTE: begin
-                    writePop <= 0;
                     if (sclk_negedge) data_sig <= {data_sig[6:0], 1'b1};
                 end
                 default: ;
