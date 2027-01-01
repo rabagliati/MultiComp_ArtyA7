@@ -88,7 +88,7 @@ module MicrocomputerZ80CPM #(
     logic        n_ioRD;
     wire         ioRD, ioWR;
 
-    wire         n_sdCard_rd, n_sdCard_st;
+    wire         n_sdCard_rd, n_sdCard_st, n_sdCard_inf;
 
     logic        n_MREQ  = 1'b1;
     logic        n_IORQ  = 1'b1;
@@ -107,6 +107,7 @@ module MicrocomputerZ80CPM #(
     logic        block_busy;
     logic        sd_cmd_error;
     logic        sd_init_error;
+    logic        sd_crc_on;       // card accepted CMD59, CRCs are being checked
 
     logic [15:0] serialClkCount = 16'h0000;
     logic [5:0]  cpuClkCount    = 6'd0;
@@ -351,6 +352,7 @@ module MicrocomputerZ80CPM #(
         .block_busy,                       // output
         .cmd_error      (sd_cmd_error),    // output
         .init_error     (sd_init_error),   // output
+        .crc_on         (sd_crc_on),       // output
         .n_reset        (reset_n_internal), // input
         .clk,                               // input
         .ad_state,
@@ -401,6 +403,7 @@ module MicrocomputerZ80CPM #(
     assign sdCard_wr    = ((cpuAddress[7:3] == 5'b10001)   && (ioWR)); // $88-$8F positive logic
     assign n_sdCard_rd      = ((cpuAddress[7:0] == 8'h88)      && (!n_ioRD))            ? 0 : 1; // $88
     assign n_sdCard_st      = ((cpuAddress[7:0] == 8'h89)      && (!n_ioRD))         ? 0 : 1; // $89
+    assign n_sdCard_inf     = ((cpuAddress[7:0] == 8'h8A)      && (!n_ioRD))         ? 0 : 1; // $8A
     assign n_switchesCS     = ((cpuAddress[7:0] == 8'h9C)      && (!n_ioRD))         ? 0 : 1; // $9C
     assign n_internalRam1CS = ~n_basRomCS;
 
@@ -444,6 +447,7 @@ module MicrocomputerZ80CPM #(
         else if (!n_switchesCS)   cpuDataIn = switchesDataOut;
         else if (!n_sdCard_rd)    cpuDataIn = rdFifoOut;
         else if (!n_sdCard_st)    cpuDataIn = { ~wrFifoFull, !rdFifoEmpty, block_busy, init_busy, sd_cmd_error, sd_init_error, 2'b00 } ;
+        else if (!n_sdCard_inf)   cpuDataIn = { 7'b0, sd_crc_on };
         else if (!n_basRomCS)     cpuDataIn = basRomData;
         else if (!n_internalRam1CS) cpuDataIn = internalRam1DataOut;
         else                      cpuDataIn = 8'hFF;

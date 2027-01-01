@@ -110,7 +110,14 @@ READ_BYTE:
 
         DEC     C
         JR      NZ, PAGE_LOOP
-        RET
+
+        ; 5. The CRC follows the data, so check for an error again
+WAIT_CRC:
+        IN      A, (SDSTATUS)
+        BIT     5,A             ; Block busy
+        JR      NZ, WAIT_CRC
+        BIT     3,A
+        RET     Z
 
 SD_ERROR:
         LD      DE, ERR_MSG

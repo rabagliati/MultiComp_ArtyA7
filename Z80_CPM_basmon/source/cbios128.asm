@@ -216,6 +216,12 @@ wBrdReady:	IN	A,(SD_DATA)
 		dec 	c
 		JR 	NZ,wBrd4secs
 
+wBrdWait3: IN	A,(SD_STATUS)	; the CRC follows the data, so check for an error again
+                BIT     5,A	; Block busy
+		JR	NZ,wBrdWait3
+                BIT     3,A	; Read failed
+		JR	NZ,wbError
+
 		LD	A,(hstsec)
 		INC	A
 		LD	(hstsec),A
@@ -788,6 +794,12 @@ rdReady:
 
         dec     c
         JR      NZ,rd4secs
+
+rdWait3: IN      A,(SD_STATUS)  ; the CRC follows the data, so check for an error again
+        BIT     5,A            ; Block busy
+        JR      NZ,rdWait3
+        BIT     3,A            ; Read failed
+        JR      NZ,rdError
 
 rdDone:
         POP     HL
